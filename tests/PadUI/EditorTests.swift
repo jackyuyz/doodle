@@ -41,6 +41,65 @@ import XCTest
         XCTAssertTrue(app.staticTexts["inkCount"].wait(for: \.label, toEqual: "1 selected", timeout: 4))
     }
 
+    func testInsertEditAndUndo() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DOODLE_TEST_PAGE"] = UUID().uuidString
+        app.launchEnvironment["DOODLE_TEST_ANSWER"] = #"**Parabola**. Compare \(x\) with \[y=x^2\]."#
+        app.launch()
+        XCTAssertTrue(app.buttons["options"].waitForExistence(timeout: 10))
+        app.buttons["options"].tap()
+        app.buttons["Insert Sample Drawing"].tap()
+        app.buttons["lasso"].tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.38)).tap()
+        func confirm() {
+            let button = app.buttons["confirmInsertion"]
+            XCTAssertTrue(button.waitForExistence(timeout: 4))
+            XCTAssertTrue(button.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+            button.tap()
+            XCTAssertTrue(button.waitForNonExistence(timeout: 4))
+        }
+        app.buttons["askAI"].tap()
+        XCTAssertTrue(app.buttons["insertFormula"].waitForExistence(timeout: 8))
+        app.buttons["insertFormula"].tap()
+        app.buttons["Next formula"].tap()
+        confirm()
+        let formula = app.buttons["formulaNote"]
+        XCTAssertTrue(formula.waitForExistence(timeout: 5))
+        formula.tap()
+        let source = app.textViews["latexSource"]
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        XCTAssertEqual(source.value as? String, "y=x^2")
+        source.tap()
+        source.typeKey(.rightArrow, modifierFlags: .command)
+        source.typeText("+1")
+        let save = app.buttons["saveFormula"]
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5))
+        app.buttons["askAI"].tap()
+        app.buttons["attachExplanation"].tap()
+        confirm()
+        let explanation = app.buttons["explanationNote"]
+        XCTAssertTrue(explanation.waitForExistence(timeout: 4))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Anchored AI notes"
+        shot.lifetime = .keepAlways
+        add(shot)
+        app.buttons["undoInk"].tap()
+        XCTAssertTrue(explanation.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(formula.exists)
+        app.buttons["redoInk"].tap()
+        XCTAssertTrue(explanation.waitForExistence(timeout: 4))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(explanation.waitForExistence(timeout: 10))
+        XCTAssertTrue(formula.waitForExistence(timeout: 4))
+        formula.tap()
+        XCTAssertTrue(source.waitForExistence(timeout: 4))
+        XCTAssertEqual(source.value as? String, "y=x^2+1")
+    }
+
     func testDeviceKeyControls() {
         continueAfterFailure = false
         let app = XCUIApplication()

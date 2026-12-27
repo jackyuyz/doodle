@@ -9,6 +9,7 @@ public struct Page: Sendable {
     public var drawing: PKDrawing
     public var text: String
     public var revision: Int
+    public internal(set) var annotations: [UUID: Annotation] = [:]
     public internal(set) var pendingAssets = Set<String>()
     public internal(set) var hiddenConflicts = Set<UUID>()
     var frontier = Data()

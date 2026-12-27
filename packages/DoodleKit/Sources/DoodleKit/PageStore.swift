@@ -4,7 +4,7 @@ import CryptoKit
 import GRDB
 import PencilKit
 
-public enum PageError: LocalizedError {
+public enum PageError: LocalizedError, Equatable {
     case invalidDocument, staleEdit
 
     public var errorDescription: String? {
@@ -111,6 +111,13 @@ public actor PageStore {
         }
         var result = Page(id: id, drawing: PKDrawing(strokes: strokes), text: try doc.text(obj: fields.text), revision: revision)
         result.frontier = doc.heads().raw()
+        for key in doc.keys(obj: .ROOT) where key.hasPrefix("ai:") {
+            guard case let .Scalar(.Bytes(data)) = try doc.get(obj: .ROOT, key: key),
+                  let note = try? JSONDecoder().decode(Annotation.self, from: data),
+                  key == "ai:" + note.id.uuidString, note.pageID == id, note.isValid
+            else { throw PageError.invalidDocument }
+            result.annotations[note.id] = note
+        }
         // The order list controls visibility. A concurrent move can leave
         // bytes in the map after deletion. Retain them for recovery only.
         result.hiddenConflicts = Set(doc.keys(obj: fields.ink).compactMap(UUID.init(uuidString:))).subtracting(seen)
@@ -157,6 +164,34 @@ public actor PageStore {
             return (draft, merged)
         } catch {
             document = try document.forkAt(heads: current)
+            throw error
+        }
+    }
+
+    /// Validate against the latest received ink and write one object in a single
+    /// actor turn. Independent root keys preserve the shared v1 bootstrap heads.
+    @discardableResult
+    public func apply(_ edit: AnnotationEdit, undo: Bool = false) throws -> Page {
+        let (id, value) = try edit.resolve(in: page, undo: undo)
+        let heads = document.heads()
+        let op = UUID().uuidString
+        let key = "ai:" + id.uuidString
+        do {
+            if let value {
+                try document.put(obj: .ROOT, key: key, value: .Bytes(try JSONEncoder().encode(value)))
+            } else {
+                try document.delete(obj: .ROOT, key: key)
+            }
+            document.commitWith(message: op)
+            let changes = try document.encodeChangesSince(heads: heads)
+            let revision = page.revision + 1
+            try persist(operation: op, payload: changes, revision: revision)
+            page.annotations[id] = value
+            page.revision = revision
+            page.frontier = document.heads().raw()
+            return page
+        } catch {
+            document = try document.forkAt(heads: heads)
             throw error
         }
     }

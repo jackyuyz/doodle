@@ -4,13 +4,20 @@ import WebKit
 /// A single scrolling reading surface. Only the local renderer is navigable.
 /// Model output is a string argument, never executable JavaScript or a URL.
 final class AnswerBrowser: WKWebView, WKNavigationDelegate {
+    private let formula: Bool
+    private let compact: Bool
+    private let onRender: ([String]) -> Void
     private let source: String
     private let fontSize: CGFloat
     private let onFailure: () -> Void
     private let entry = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Answer")
     private(set) var rendered = false
 
-    init(source: String, fontSize: CGFloat, onFailure: @escaping () -> Void) {
+    init(source: String, fontSize: CGFloat, formula: Bool = false, compact: Bool = false,
+         onRender: @escaping ([String]) -> Void = { _ in }, onFailure: @escaping () -> Void) {
+        self.formula = formula
+        self.compact = compact
+        self.onRender = onRender
         self.source = source
         self.fontSize = fontSize
         self.onFailure = onFailure
@@ -37,9 +44,11 @@ final class AnswerBrowser: WKWebView, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task {
             do {
-                _ = try await callAsyncJavaScript("renderAnswer(source, size)",
-                    arguments: ["source": source, "size": fontSize], in: nil, contentWorld: .page)
+                let result = try await callAsyncJavaScript("return renderAnswer(source, size, formula, compact)",
+                    arguments: ["source": source, "size": fontSize, "formula": formula, "compact": compact],
+                    in: nil, contentWorld: .page)
                 rendered = true
+                onRender((result as? [String] ?? []).filter { $0.utf8.count <= 4096 })
             } catch { onFailure() }
         }
     }
@@ -52,20 +61,23 @@ final class AnswerBrowser: WKWebView, WKNavigationDelegate {
 private struct AnswerSurface {
     let source: String
     let size: CGFloat
+    let formula: Bool
+    let compact: Bool
+    let onRender: ([String]) -> Void
     let onFailure: () -> Void
 }
 
 #if os(iOS)
 extension AnswerSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> AnswerBrowser {
-        AnswerBrowser(source: source, fontSize: size, onFailure: onFailure)
+        AnswerBrowser(source: source, fontSize: size, formula: formula, compact: compact, onRender: onRender, onFailure: onFailure)
     }
     func updateUIView(_ view: AnswerBrowser, context: Context) {}
 }
 #else
 extension AnswerSurface: NSViewRepresentable {
     func makeNSView(context: Context) -> AnswerBrowser {
-        AnswerBrowser(source: source, fontSize: size, onFailure: onFailure)
+        AnswerBrowser(source: source, fontSize: size, formula: formula, compact: compact, onRender: onRender, onFailure: onFailure)
     }
     func updateNSView(_ view: AnswerBrowser, context: Context) {}
 }
@@ -73,6 +85,9 @@ extension AnswerSurface: NSViewRepresentable {
 
 struct AnswerView: View {
     let source: String
+    var formula = false
+    var compact = false
+    var onRender: ([String]) -> Void = { _ in }
     @State private var failed = false
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 17
 
@@ -83,7 +98,8 @@ struct AnswerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         } else {
-            AnswerSurface(source: source, size: size) { failed = true }
+            AnswerSurface(source: source, size: compact ? 15 : size, formula: formula, compact: compact,
+                          onRender: onRender) { failed = true; onRender([]) }
                 .id(size)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

@@ -55,10 +55,16 @@ final class Editor {
     private var base = Page()
     private var dirty = false
     private var pendingRemote: Page?
-    private var past = [InkEdit]()
-    private var future = [InkEdit]()
-    var canUndo: Bool { !past.isEmpty }
-    var canRedo: Bool { !future.isEmpty }
+    private enum Action {
+        case ink(InkEdit)
+        case annotation(AnnotationEdit)
+    }
+    private var past = [Action]()
+    private var future = [Action]()
+    var canUndo: Bool { !past.isEmpty && !saving }
+    var canRedo: Bool { !future.isEmpty && !saving }
+    var openAnnotation: Annotation?
+    private(set) var applying = false
     var blockedUndo = false
     var showSync = false
     var pairing: Pairing?
@@ -115,6 +121,7 @@ final class Editor {
             store = db
             pendingRemote = nil
             selected.removeAll()
+            openAnnotation = nil
             past.removeAll()
             future.removeAll()
             tool = .pen
@@ -206,26 +213,50 @@ final class Editor {
 
     func changeInk(_ next: PKDrawing) {
         guard next != page.drawing else { return }
-        past.append(InkEdit(before: page.drawing, after: next))
-        if past.count > 60 { past.removeFirst() }
-        future.removeAll()
+        record(.ink(InkEdit(before: page.drawing, after: next)))
         replaceInk(next)
     }
 
-    func undo() {
-        guard let edit = past.last else { return }
-        guard let result = edit.applied(to: page.drawing, undo: true) else { blockedUndo = true; return }
-        past.removeLast()
-        future.append(edit)
-        replaceInk(result)
+    private func record(_ action: Action) {
+        past.append(action)
+        if past.count > 60 { past.removeFirst() }
+        future.removeAll()
     }
 
-    func redo() {
-        guard let edit = future.last else { return }
-        guard let result = edit.applied(to: page.drawing, undo: false) else { blockedUndo = true; return }
-        future.removeLast()
-        past.append(edit)
-        replaceInk(result)
+    func apply(_ edit: AnnotationEdit) async throws {
+        try await write(edit, undo: false)
+        record(.annotation(edit))
+    }
+
+    private func write(_ edit: AnnotationEdit, undo: Bool) async throws {
+        guard let store, !saving, !dirty, !strokeActive else { throw PageError.staleEdit }
+        applying = true
+        saving = true
+        defer {
+            saving = false
+            applying = false
+            applyRemoteIfIdle()
+            if dirty { save() }
+        }
+        let result = try await store.apply(edit, undo: undo)
+        if result.revision >= (pendingRemote?.revision ?? 0) { pendingRemote = result }
+    }
+
+    func replay(undo: Bool) async {
+        guard !saving, let action = undo ? past.last : future.last else { return }
+        switch action {
+        case .ink(let edit):
+            guard let result = edit.applied(to: page.drawing, undo: undo) else { blockedUndo = true; return }
+            replaceInk(result)
+        case .annotation(let edit):
+            do { try await write(edit, undo: undo) }
+            catch { blockedUndo = true; return }
+        }
+        if undo {
+            future.append(past.removeLast())
+        } else {
+            past.append(future.removeLast())
+        }
     }
 
     private func replaceInk(_ next: PKDrawing) {
@@ -315,6 +346,7 @@ struct Notebook: View {
                 }
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
+        .disabled(editor.applying)
         .background(workspace)
         .preferredColorScheme(.light)
         .tint(accent)
@@ -322,12 +354,13 @@ struct Notebook: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && editor.ready && editor.shared { editor.startSync() }
         }
+        .sheet(item: $editor.openAnnotation) { note in AnnotationDetail(editor: editor, note: note) }
         .sheet(isPresented: $aiSettings) { AISettings() }
         .sheet(item: $snapshot) { AskAI(snapshot: $0, editor: editor) }
         .sheet(isPresented: $editor.showSync) { SyncPanel(editor: editor) }
-        .alert("Ink Has Changed", isPresented: $editor.blockedUndo) {
+        .alert("Can’t Apply This Change", isPresented: $editor.blockedUndo) {
             Button("OK") {}
-        } message: { Text("Another device changed these strokes. This action can’t be applied safely.") }
+        } message: { Text("Check that the item is unchanged and the page has been saved.") }
         .fileExporter(isPresented: $exporting, document: exporting ? InkFile(editor.page.drawing) : nil,
                       contentType: .data, defaultFilename: "Doodle.drawing") { result in
             if case let .failure(e) = result { error = e.localizedDescription }
@@ -373,9 +406,9 @@ struct Notebook: View {
             .accessibilityIdentifier("lasso").help("Drag around ink or click a stroke")
             #endif
             Divider().frame(height: 22)
-            Button("Undo Ink", systemImage: "arrow.uturn.backward", action: editor.undo)
+            Button("Undo", systemImage: "arrow.uturn.backward") { Task { await editor.replay(undo: true) } }
                 .disabled(!editor.canUndo).accessibilityIdentifier("undoInk")
-            Button("Redo Ink", systemImage: "arrow.uturn.forward", action: editor.redo)
+            Button("Redo", systemImage: "arrow.uturn.forward") { Task { await editor.replay(undo: false) } }
                 .disabled(!editor.canRedo).accessibilityIdentifier("redoInk")
             Spacer()
             if !editor.selected.isEmpty {
@@ -393,6 +426,13 @@ struct Notebook: View {
                 Button("Settings…", systemImage: "gearshape") { aiSettings = true }
                     .keyboardShortcut(",", modifiers: .command)
                 Button("Page Sync", systemImage: "arrow.triangle.2.circlepath") { editor.showSync = true }
+                if !editor.page.annotations.isEmpty {
+                    Menu("AI Notes", systemImage: "sparkles") {
+                        ForEach(editor.page.orderedAnnotations) { note in
+                            Button(String(note.content.prefix(42))) { editor.openAnnotation = note }
+                        }
+                    }
+                }
                 Button("Insert Sample Drawing", systemImage: "function") {
                     editor.changeInk(editor.page.drawing.appending(SampleInk.parabola()))
                 }
@@ -491,6 +531,7 @@ struct Sheet: View {
                 InkPreview(drawing: editor.page.drawing)
                 if editor.tool == .lasso { MacLasso(editor: editor) }
                 #endif
+                AnnotationLayer(editor: editor)
             }
             .overlay(alignment: .top) { Divider() }.clipped()
         }

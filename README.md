@@ -1,13 +1,13 @@
 # Doodle
 
-Native iPad and Mac notebook experiment. [M1](docs/M1.md) covers local editing. [M2](docs/M2.md) covers live sync and offline merging for P0-3 and P0-4 of the [specification](SPEC.md). [M3](docs/M3.md) adds OpenAI key setup and selected-ink explanations for P0-5 and P0-6.
+Native iPad and Mac notebook experiment. See the [Phase 0 acceptance summary](docs/Phase0.md). [M1](docs/M1.md) covers local editing. [M2](docs/M2.md) covers live sync and offline merging for P0-3 and P0-4 of the [specification](SPEC.md). [M3](docs/M3.md) adds OpenAI key setup and selected-ink explanations for P0-5 and P0-6. [M4](docs/M4.md) adds anchored explanations and editable formulas for P0-7.
 
 Doodle uses English on both platforms. Notes can contain text in any language.
 
 Open `Doodle.xcodeproj` in Xcode 27.3 and select **DoodlePad** (iPadOS 27+) or **DoodleMac** (macOS 27+). Run with ⌘R. For a physical iPad choose a signing team on DoodlePad. The checked-in project is generated from `project.yml` with XcodeGen 2.46.0. Regeneration is only needed for project configuration changes. Local signing choices may need to be reapplied after regeneration.
 
 - Type in the top block. On iPad, write below it with a Pencil or finger, pan with two fingers and pinch to zoom. Use the lasso, whole-stroke eraser and ink undo/redo. The zoom percentage resets to 100%.
-- The page menu includes a synthetic parabola, stroke IDs and native ink file transfer. Export a drawing on one device and import it on the other to append the ink. The ink file omits text and history. Mac displays ink and supports typed edits.
+- The page menu includes a synthetic parabola, stroke IDs and native ink file transfer. Export a drawing on one device and import it on the other to append the ink. The ink file omits text, AI notes and history. Mac displays ink and supports typed edits.
 - Wait for **Saved locally** before terminating. Each app keeps its own local page. Pairing opens a separate shared page. Neither path requires an OpenAI key.
 
 ## Sync a page over Wi-Fi
@@ -42,12 +42,19 @@ Keep Xcode tests in their default DerivedData directory or a separate test direc
 
 1. In **Page Options (…) → Settings → OpenAI**, optionally name your key and enter it in the masked field. **Remember API key on this device** defaults to on. Choose **Save Key**, or turn remembering off and choose **Use for Session**. **Test Connection** sends a fixed prompt without notebook content. Each request may incur API charges.
 2. Choose **Lasso**. Draw a loop around a formula on iPad or drag around it on Mac. Tap or click for a single stroke. Choose **Ask AI** and inspect the image, question and tutor instructions. If the image includes unwanted strokes, close the preview and reselect.
-3. Choose **Send to OpenAI** to request an explanation. Markdown and formulas render locally. Expand the question row to compare the handwriting. **Edit Question** returns to the prompt. **Done** closes the answer without changing the page. Inserting an answer is planned for P0-7.
+3. Choose **Send to OpenAI** to request an explanation. Markdown and formulas render locally. Expand the question row to compare the handwriting. **Edit Question** returns to the prompt. **Done** closes the answer without changing the page.
 4. **Add Key** creates another entry and activates it. Switch accounts under **Active key**. Check the key name in **Ask AI** before sending. **Replace Key** updates the selected entry. **Remove Key** removes it locally. Revoke it separately in OpenAI if needed.
 
 Configure iPad and Mac independently. An existing saved key appears as **Default**. Turning off remembering for a saved key removes its Keychain copy after confirmation. Keep a separate copy if needed. A session key lasts until Doodle quits or the OS ends its process. If it was active, choose another key before sending again. Both devices can edit and sync without a key.
 
 This is a private development experiment. It sends requests directly from the device to OpenAI. Use a restricted test key and synthetic notes. Review [credential risks and release limits](docs/M3.md) before testing. Never share a key through chat, source files or the notebook.
+
+## Add an explanation or formula
+
+1. In the answer, choose **Attach Explanation** for the full response or **Insert Formula** for a single typeset expression. Use the arrows to choose among multiple formulas. The formula action appears only when supported math was found.
+2. Check the preview and highlighted position. **Back** returns to the answer. **Add to Note** saves the item to the open page. On a shared page, the accepted content syncs to the other device.
+3. Open a card or sparkle pin to read the full note. On either device, edit the **LaTeX** of a formula without surrounding delimiters, check the rendering and choose **Save Changes**. No API key is required to read or edit saved notes. **Page Options → AI Notes** lists the items.
+4. Use **Undo** to reverse your last ink or AI note change. **Remove from Note** targets a specific card. Both keep the original handwriting. If a peer has changed that same item, reopen it to review the newer content.
 
 ## Tests
 
@@ -59,7 +66,9 @@ xcodebuild -project Doodle.xcodeproj -scheme DoodleMac -destination 'platform=ma
 xcodebuild -project Doodle.xcodeproj -scheme DoodlePad -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -parallel-testing-enabled NO test
 ```
 
-With relay dependencies installed, run the server checks and the full Swift package suite with an isolated loopback relay. The script stops and restarts its own relay during the test. The regular Swift package command skips the live test.
+With relay dependencies installed, use `sh tools/test-annotations.sh` for the Mac host suite including a live two-client AI note sync check on a separate loopback service.
+
+Run the server checks and the full Swift package suite with an isolated loopback relay. The script stops and restarts its own relay during the test. The regular Swift package command skips the live test.
 
 ```sh
 npm --prefix services/sync-server run check

@@ -47,6 +47,21 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(valid as? Bool, true)
     }
 
+    @MainActor func testEditableFormulaRendering() async throws {
+        for source in [#"\frac{x^2}{2}"#, #"\frac{"#, #"\href{https://example.org}{x}"#] {
+            var formulas: [String]?
+            let view = AnswerBrowser(source: source, fontSize: 15, formula: true, compact: true,
+                                     onRender: { formulas = $0 }) { XCTFail("Renderer failed") }
+            view.frame = NSRect(x: 0, y: 0, width: 272, height: 78)
+            for _ in 0..<120 {
+                if view.rendered { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertTrue(view.rendered)
+            XCTAssertEqual(formulas, source == #"\frac{x^2}{2}"# ? [source] : [])
+        }
+    }
+
     @MainActor func testSimulatorPageRendersAndRemainsEditable() async throws {
         let source = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "SimulatorPage", withExtension: "sqlite"))
         let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).sqlite")
@@ -443,4 +458,150 @@ private actor Calls {
     let last = try await vault.change(.activate(legacy.id), from: removed)
     _ = try await vault.change(.remove, from: last)
     #expect(try storage.entries().isEmpty)
+}
+
+@Test func anchoredEditsAcrossDevices() async throws {
+    let room = UUID()
+    let url = database()
+    let pad = try PageStore(url: database(), room: room)
+    let mac = try PageStore(url: url, room: room)
+    func deliver(_ sender: PageStore, _ sequence: Int) async throws {
+        let packet = try #require(try await sender.pending().first)
+        for store in [mac, pad] {
+            try await store.receive(packet, sequence: sequence)
+            try await store.receive(packet, sequence: sequence)
+        }
+    }
+    var seed = await pad.load()
+    seed.drawing = SampleInk.parabola()
+    try await pad.commit(seed)
+    try await deliver(pad, 1)
+    let ids = Set(seed.drawing.strokes.prefix(3).map(\.id))
+    let reviewed = seed.selection(ids)
+    let comment = Annotation(pageID: room, source: reviewed, kind: .explanation, content: "**Distribute**", model: OpenAI.model)
+    let math = Annotation(pageID: room, source: reviewed, kind: .formula, content: "y=x^2", model: OpenAI.model)
+    let attach = AnnotationEdit.insert(comment, reviewed: reviewed)
+    let insert = AnnotationEdit.insert(math, reviewed: reviewed)
+    var peer = await mac.load()
+    peer.drawing = peer.moving(ids, by: CGSize(width: 50, height: 30))
+    try await mac.commit(peer)
+    try await deliver(mac, 2)
+    let shifted = await pad.load()
+    #expect(shifted.accepts(reviewed))
+    try await pad.apply(attach)
+    await #expect(throws: PageError.staleEdit) { try await pad.apply(attach) }
+    try await deliver(pad, 3)
+    try await pad.apply(insert)
+    try await deliver(pad, 4)
+    peer = await mac.load()
+    #expect(peer.annotations.count == 2)
+    let placements = peer.placements()
+    #expect(placements.count == 2)
+    #expect(!placements[0].rect.intersects(placements[1].rect))
+    let invalid = Annotation(pageID: room, source: reviewed, kind: .formula, content: " ", model: OpenAI.model)
+    await #expect(throws: PageError.invalidDocument) { try await pad.apply(.insert(invalid, reviewed: reviewed)) }
+    #expect(try await pad.pending().isEmpty)
+    #expect(peer.annotations[math.id]?.model == OpenAI.model)
+    let rect = try #require(comment.anchor(in: peer))
+    #expect(abs(rect.midX - reviewed.bounds.midX - 50) < 1)
+    try await mac.apply(.revise(math, latex: "y=x^3"))
+    try await deliver(mac, 5)
+    peer = await mac.load()
+    peer.text = "Keep this"
+    peer.drawing = peer.moving(ids, by: CGSize(width: 0, height: 65))
+    try await mac.commit(peer)
+    try await deliver(mac, 6)
+    await #expect(throws: PageError.staleEdit) { try await pad.apply(insert, undo: true) }
+    try await pad.apply(attach, undo: true)
+    try await deliver(pad, 7)
+    let restored = try await PageStore(url: url, room: room).load()
+    #expect(restored.annotations == (await pad.load()).annotations)
+    #expect(restored.annotations.count == 1)
+    let formula = try #require(restored.annotations[math.id])
+    #expect(formula.content == "y=x^3" && formula.edited)
+    #expect(restored.drawing.strokes.count == seed.drawing.strokes.count && restored.text == "Keep this")
+    let moved = try #require(formula.anchor(in: restored))
+    #expect(abs(moved.midY - rect.midY - 65) < 1)
+    peer = await mac.load()
+    peer.drawing.strokes[0].ink = PKInk(.pen, color: .red)
+    try await mac.commit(peer)
+    try await deliver(mac, 8)
+    await #expect(throws: PageError.staleEdit) { try await pad.apply(attach) }
+    peer = await mac.load()
+    peer.drawing.strokes.removeFirst()
+    try await mac.commit(peer)
+    try await deliver(mac, 9)
+    await #expect(throws: PageError.staleEdit) { try await pad.apply(attach) }
+    #expect(try await pad.pending().isEmpty)
+    #expect(formula.anchor(in: await pad.load()) == nil)
+}
+
+@Test func reviewedSelectionRequiresRigidTranslation() throws {
+    var page = Page(drawing: SampleInk.parabola())
+    let ids = Set(page.drawing.strokes.prefix(3).map(\.id))
+    let original = page.selection(ids)
+    page.drawing = page.moving(ids, by: CGSize(width: 23, height: 42))
+    #expect(page.accepts(original))
+    let first = try #require(original.strokes.first)
+    page.drawing = page.moving([first.id], by: CGSize(width: 10, height: 0))
+    #expect(!page.accepts(original))
+    let note = Annotation(pageID: page.id, source: original, kind: .formula, content: "y=x^2", model: "fixture")
+    // The other strokes of the graph occupy both sides of the selection.
+    let crowded = try #require(page.placements(including: note).first)
+    #expect(crowded.collapsed)
+    #expect(!crowded.rect.intersects(page.selection(ids).bounds))
+    page.drawing = original
+    let clear = try #require(page.placements(including: note).first)
+    #expect(!clear.collapsed)
+    #expect(!clear.rect.intersects(original.bounds))
+}
+
+/// Opt in with a fresh loopback relay. PencilKit needs the native app host.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["DOODLE_M4_TEST_PAIR"] != nil))
+func liveAnnotationSync() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["DOODLE_M4_TEST_PAIR"])
+    let config = try Pairing(String(contentsOfFile: path, encoding: .utf8))
+    try #require(config.host == "127.0.0.1")
+    let a = try PageStore(url: database(), room: config.room)
+    let b = try PageStore(url: database(), room: config.room)
+    let first = Task { await SyncSession(store: a, pairing: config) { _ in }.run() }
+    let second = Task { await SyncSession(store: b, pairing: config) { _ in }.run() }
+    defer { first.cancel(); second.cancel() }
+    func sync(_ sequence: Int) async throws {
+        for store in [a, b] {
+            for _ in 0..<240 {
+                if try await store.cursor() == sequence { break }
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            try #require(try await store.cursor() == sequence)
+        }
+    }
+    var seed = await a.load()
+    seed.drawing = SampleInk.parabola()
+    try await a.commit(seed)
+    try await sync(1)
+    let source = seed.selection(Set(seed.drawing.strokes.prefix(6).map(\.id)))
+    let math = Annotation(pageID: config.room, source: source, kind: .formula, content: "y=x^2", model: "fixture")
+    let note = Annotation(pageID: config.room, source: source, kind: .explanation, content: "Square x.", model: "fixture")
+    try await a.apply(.insert(math, reviewed: source))
+    try await sync(2)
+    try await b.apply(.revise(math, latex: "y=x^2+1"))
+    try await sync(3)
+    let attach = AnnotationEdit.insert(note, reviewed: source)
+    try await a.apply(attach)
+    try await sync(4)
+    var other = await b.load()
+    #expect(other.annotations.count == 2)
+    other.text = "Independent edit"
+    try await b.commit(other)
+    try await sync(5)
+    try await a.apply(attach, undo: true)
+    try await sync(6)
+    for store in [a, b] {
+        let final = await store.load()
+        #expect(final.text == other.text && final.annotations.count == 1)
+        #expect(final.annotations[math.id]?.content == "y=x^2+1")
+        #expect(final.drawing.strokes.map(\.id) == seed.drawing.strokes.map(\.id))
+        #expect(try await store.pending().isEmpty)
+    }
 }

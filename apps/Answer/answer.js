@@ -7,13 +7,16 @@ const escape = md.utils.escapeHtml
 md.renderer.rules.link_open = md.renderer.rules.link_close = () => ''
 md.renderer.rules.image = (tokens, i) => escape(tokens[i].content)
 
-function math(tex, display) {
+function math(tex, display, env) {
   const source = tex.trim()
   try {
     const html = katex.renderToString(source, {
       displayMode: display, throwOnError: true, trust: false, strict: 'ignore',
       maxSize: 10, maxExpand: 400
     })
+    if (env?.formulas && source && !/\\(?:href|url|includegraphics|html\w+|class|style|require|def|gdef|newcommand)\b/i.test(source)) {
+      env.formulas.add(source)
+    }
     return '<span class="' + (display ? 'formula' : 'inline-math') + '">' + html + '</span>'
   } catch {
     return '<code class="math-source">' + escape(source) + '</code>'
@@ -45,16 +48,19 @@ md.inline.ruler.before('escape', 'math', (state, silent) => {
   }
   return false
 })
-md.renderer.rules.math = (tokens, i) => math(tokens[i].content, tokens[i].block)
+md.renderer.rules.math = (tokens, i, options, env) => math(tokens[i].content, tokens[i].block, env)
 const fence = md.renderer.rules.fence
 md.renderer.rules.fence = (tokens, i, ...rest) => {
-  if (/^(math|latex|tex)$/i.test(tokens[i].info.trim())) return math(tokens[i].content, true)
+  if (/^(math|latex|tex)$/i.test(tokens[i].info.trim())) return math(tokens[i].content, true, rest[1])
   return fence(tokens, i, ...rest)
 }
 
-function renderAnswer(source, size) {
+function renderAnswer(source, size, formula, compact) {
   document.documentElement.style.fontSize = size + 'px'
   const target = document.getElementById('answer')
-  target.innerHTML = md.render(source)
+  target.classList.toggle('compact', compact)
+  const env = { formulas: new Set() }
+  target.innerHTML = formula ? math(source, true, env) : md.render(source, env)
   if (!target.textContent.trim()) target.textContent = source
+  return Array.from(env.formulas)
 }

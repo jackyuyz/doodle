@@ -47,3 +47,18 @@ private func database() -> URL {
     let recovered = try await PageStore(url: url).load()
     #expect(recovered.text == "committed")
 }
+
+@Test func invalidOrUnboundInsertionIsAtomic() async throws {
+    let url = database()
+    let store = try PageStore(url: url, room: UUID())
+    let base = await store.load()
+    let note = Annotation(pageID: base.id, source: base.drawing, kind: .formula,
+                          content: "x^2", model: "fixture")
+    #expect(!note.isValid)
+    await #expect(throws: PageError.staleEdit) {
+        try await store.apply(.insert(note, reviewed: base.drawing))
+    }
+    #expect(try await store.pending().isEmpty)
+    let restored = try await PageStore(url: url).load()
+    #expect(restored.annotations.isEmpty && restored.revision == base.revision)
+}

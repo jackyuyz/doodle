@@ -37,3 +37,8 @@ test('inert markup, no remote resources, local fallback', () => {
   assert.match(html, /math-source/)
   assert.match(html, /&lt;script&gt;/)
 })
+test('only rendered math becomes a formula choice, in order and without duplicates', () => {
+  const choices = runInContext('s => { const env = { formulas: new Set() }; md.render(s, env); return Array.from(env.formulas) }', runtime)
+  const input = 'Use $x$ and \\[x^2\\] then $x$. `$code$` $\\unknown{x}$ $\\href{a}{b}$\n\n```latex\ny=3\n```'
+  assert.deepEqual([...choices(input)], ['x', 'x^2', 'y=3'])
+})

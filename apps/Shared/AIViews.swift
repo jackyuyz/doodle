@@ -1,3 +1,4 @@
+import DoodleKit
 import SwiftUI
 
 private let aiTint = Color(red: 0.04, green: 0.43, blue: 0.36)
@@ -209,6 +210,8 @@ struct AskAI: View {
     @State private var keys: KeyList?
     @State private var settings = false
     @State private var showOriginal = false
+    @State private var review: Annotation.Kind?
+    @State private var formulas: [String] = []
 
     private func checkKey() async {
         do { keys = try await DeviceKey.shared.list() }
@@ -216,7 +219,38 @@ struct AskAI: View {
     }
 
     var body: some View {
-        let stale = !snapshot.matches(editor.page)
+        let stale = !snapshot.canAttach(to: editor.page)
+        Group {
+            if let review, let answer = activity.message {
+                InsertionReview(editor: editor, snapshot: snapshot, kind: review,
+                                choices: review == .formula ? formulas : [answer],
+                                back: { self.review = nil }, finish: { dismiss() })
+            } else {
+                conversation(stale: stale)
+            }
+        }
+        #if os(macOS)
+        .frame(width: 560, height: 590)
+        #endif
+        .tint(aiTint)
+        .task {
+            #if DEBUG
+            let env = ProcessInfo.processInfo.environment
+            if let id = env["DOODLE_TEST_PAGE"], UUID(uuidString: id) != nil, let fixture = env["DOODLE_TEST_ANSWER"] {
+                activity.message = fixture
+            }
+            #endif
+            await checkKey()
+        }
+        .sheet(isPresented: $settings, onDismiss: {
+            activity.failure = nil
+            Task { await checkKey() }
+        }) { AISettings() }
+        .onDisappear { activity.cancel() }
+        .onChange(of: phase) { _, phase in if phase == .background { activity.cancel() } }
+    }
+
+    private func conversation(stale: Bool) -> some View {
         VStack(spacing: 0) {
             HStack {
                 Label(activity.message == nil ? "Ask AI" : "OpenAI explanation", systemImage: "sparkles")
@@ -243,6 +277,7 @@ struct AskAI: View {
                             .accessibilityHint("Show or hide the selected handwriting")
                         Button("Edit Question") {
                             showOriginal = false
+                            formulas = []
                             activity.message = nil
                         }.font(.callout).fixedSize()
                     }
@@ -256,11 +291,23 @@ struct AskAI: View {
                 .padding(.horizontal, 20).padding(.vertical, 12)
                 .background(aiTint.opacity(0.055))
                 if stale {
-                    Text("The original ink has changed. This answer refers to the earlier selection.")
+                    Text("The ink changed. Close this answer and select the handwriting again.")
                         .font(.callout).foregroundStyle(.orange).padding(.horizontal, 20)
                 }
                 Divider()
-                AnswerView(source: answer).accessibilityIdentifier("explanation")
+                AnswerView(source: answer) { choices in
+                    if activity.message == answer { formulas = choices }
+                }.accessibilityIdentifier("explanation")
+                Divider()
+                HStack {
+                    Button("Attach Explanation", systemImage: "text.bubble") { review = .explanation }
+                        .accessibilityIdentifier("attachExplanation")
+                    Spacer()
+                    if !formulas.isEmpty {
+                        Button("Insert Formula", systemImage: "function") { review = .formula }
+                            .buttonStyle(.borderedProminent).accessibilityIdentifier("insertFormula")
+                    }
+                }.padding(20).disabled(stale)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -317,24 +364,5 @@ struct AskAI: View {
                 }.padding(20)
             }
         }
-        #if os(macOS)
-        .frame(width: 560, height: 590)
-        #endif
-        .tint(aiTint)
-        .task {
-            #if DEBUG
-            let env = ProcessInfo.processInfo.environment
-            if let id = env["DOODLE_TEST_PAGE"], UUID(uuidString: id) != nil, let fixture = env["DOODLE_TEST_ANSWER"] {
-                activity.message = fixture
-            }
-            #endif
-            await checkKey()
-        }
-        .sheet(isPresented: $settings, onDismiss: {
-            activity.failure = nil
-            Task { await checkKey() }
-        }) { AISettings() }
-        .onDisappear { activity.cancel() }
-        .onChange(of: phase) { _, phase in if phase == .background { activity.cancel() } }
     }
 }

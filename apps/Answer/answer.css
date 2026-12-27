@@ -42,3 +42,5 @@ pre, table, .formula { overflow-x: auto; max-width: 100%; }
 .katex { font-size: 1.12em; }
 .inline-math { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; }
 .math-source { white-space: pre-wrap; }
+main.compact { padding: 6px 12px; line-height: 1.35; }
+main.compact .formula { background: transparent; margin: 0; padding: .35em 0; }

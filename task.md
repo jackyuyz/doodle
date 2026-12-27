@@ -46,3 +46,15 @@
 - Added per-key Keychain or session storage, explicit selection and compatibility with the existing key in [DeviceKey](apps/Shared/DeviceKey.swift). Updated [Settings and Ask AI](apps/Shared/AIViews.swift), [request routing](apps/Shared/OpenAI.swift) and the generated Xcode project.
 - Updated the MVP, Section 4.5 and P0-5 in [SPEC](SPEC.md), the [setup guide](README.md) and [M3 verification notes](docs/M3.md).
 - Mac host, iPad simulator and DoodleKit integration suites passed. Launched both signed development builds and checked Mac Settings. No new live OpenAI request was made. Multi-key interactions on iPad were tested in the simulator.
+
+## 2026-12-27 · Feature · Attach AI explanations and editable formulas to handwriting
+
+- Recorded the tester’s [M3](docs/M3.md) follow-up and implemented P0-7 in [Annotation](packages/DoodleKit/Sources/DoodleKit/Annotation.swift) and [PageStore](packages/DoodleKit/Sources/DoodleKit/PageStore.swift), including source validation, synchronized object edits and conditional undo.
+- Added [placement previews and note controls](apps/Shared/Annotations.swift), formula selection and local rendering to both clients. Regenerated the Xcode project and updated the [guide](README.md) and [M4 checks](docs/M4.md).
+- Renderer, package integration, signed Mac host including [loopback sync](tools/test-annotations.sh), and iPad simulator suites passed. Launched signed development builds on Mac and the physical iPad. Live AI insertion across the physical pair remains a manual check.
+
+## 2026-12-27 · Docs · Record M4 device acceptance and Phase 0 status
+
+- Recorded the tester’s confirmation of insertion, cross-device sync and undo in [M4](docs/M4.md). The previous pending status predates this report.
+- Linked the [Phase 0 acceptance summary](docs/Phase0.md) from the [README](README.md) and checked the evidence against Section 10 of [SPEC](SPEC.md).
+- Checked local links and whitespace. No product code changed during this acceptance review, so the M4 test results above still apply.

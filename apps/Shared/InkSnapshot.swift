@@ -48,6 +48,10 @@ struct InkSnapshot: Identifiable {
         preview = decoded
     }
 
+    func canAttach(to page: Page) -> Bool {
+        page.id == pageID && page.accepts(drawing)
+    }
+
     func matches(_ page: Page) -> Bool {
         let current = page.selection(Set(drawing.strokes.map(\.id)))
         return page.id == pageID && current.strokes.elementsEqual(drawing.strokes, by: { $0.matches($1) })
