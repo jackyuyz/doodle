@@ -1,5 +1,6 @@
 import Automerge
 import Foundation
+import CryptoKit
 import GRDB
 import PencilKit
 
@@ -21,7 +22,15 @@ public actor PageStore {
     private var document: Document
     private var page: Page
 
-    public init(url: URL) throws {
+    private let room: UUID?
+    private var wake: AsyncStream<Void>.Continuation?
+
+    func observeCommits(_ signal: AsyncStream<Void>.Continuation) {
+        wake = signal
+    }
+
+    public init(url: URL, room: UUID? = nil) throws {
+        self.room = room
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let queue = try DatabaseQueue(path: url.path)
         let (doc, page) = try queue.write { db -> (Document, Page) in
@@ -32,15 +41,26 @@ public actor PageStore {
                     payload BLOB NOT NULL
                 )
                 """)
+            try db.execute(sql: """
+                CREATE TABLE IF NOT EXISTS receipts (
+                    sequence INTEGER PRIMARY KEY, operation TEXT UNIQUE NOT NULL
+                )
+                """)
             let rows = try Row.fetchCursor(db, sql: "SELECT revision, payload FROM commits ORDER BY revision")
             guard let first = try rows.next() else {
-                let page = Page()
+                var page = Page(id: room ?? UUID())
                 let doc = Document()
+                // Both clients must share the exact initial Automerge objects.
+                // Never reuse the bootstrap actor for real edits.
+                if let room { doc.actor = ActorId(uuid: room) }
                 try doc.put(obj: .ROOT, key: "schema", value: .Uint(1))
                 try doc.put(obj: .ROOT, key: "page", value: .String(page.id.uuidString))
                 _ = try doc.putObject(obj: .ROOT, key: "text", ty: .Text)
                 _ = try doc.putObject(obj: .ROOT, key: "order", ty: .List)
                 _ = try doc.putObject(obj: .ROOT, key: "ink", ty: .Map)
+                doc.commitWith(message: "Doodle v1", timestamp: Date(timeIntervalSince1970: 1))
+                doc.actor = ActorId()
+                page.frontier = doc.heads().raw()
                 try db.execute(sql: "INSERT INTO commits VALUES (0, ?, ?)", arguments: [UUID().uuidString, doc.save()])
                 return (doc, page)
             }
@@ -54,6 +74,7 @@ public actor PageStore {
             }
             return (doc, try Self.decode(doc, revision: revision))
         }
+        if let room, room != page.id { throw PageError.invalidDocument }
         self.queue = queue
         self.document = doc
         self.page = page
@@ -75,11 +96,12 @@ public actor PageStore {
         guard case let .Scalar(.String(rawID)) = try doc.get(obj: .ROOT, key: "page"),
               let id = UUID(uuidString: rawID) else { throw PageError.invalidDocument }
         var seen = Set<UUID>()
-        let strokes = try doc.values(obj: fields.order).map { value -> PKStroke in
+        let strokes = try doc.values(obj: fields.order).compactMap { value -> PKStroke? in
             guard case let .Scalar(.String(key)) = value,
-                  let strokeID = UUID(uuidString: key), seen.insert(strokeID).inserted,
+                  let strokeID = UUID(uuidString: key),
                   case let .Scalar(.Bytes(bytes)) = try doc.get(obj: fields.ink, key: key)
             else { throw PageError.invalidDocument }
+            guard seen.insert(strokeID).inserted else { return nil }
             let drawing = try PKDrawing(data: bytes)
             guard drawing.strokes.count == 1, var stroke = drawing.strokes.first else {
                 throw PageError.invalidDocument
@@ -87,48 +109,82 @@ public actor PageStore {
             stroke.id = strokeID
             return stroke
         }
-        guard doc.length(obj: fields.ink) == UInt64(strokes.count) else { throw PageError.invalidDocument }
-        return Page(id: id, drawing: PKDrawing(strokes: strokes), text: try doc.text(obj: fields.text), revision: revision)
+        var result = Page(id: id, drawing: PKDrawing(strokes: strokes), text: try doc.text(obj: fields.text), revision: revision)
+        result.frontier = doc.heads().raw()
+        // The order list controls visibility. A concurrent move can leave
+        // bytes in the map after deletion. Retain them for recovery only.
+        result.hiddenConflicts = Set(doc.keys(obj: fields.ink).compactMap(UUID.init(uuidString:))).subtracting(seen)
+        for key in doc.keys(obj: .ROOT) where key.hasPrefix("ref:") {
+            let hash = String(key.dropFirst(4))
+            if let value = try doc.get(obj: .ROOT, key: "blob:" + hash) {
+                guard case let .Scalar(.Bytes(data)) = value, digest(data) == hash else { throw SyncError.invalidMessage }
+            } else { result.pendingAssets.insert(hash) }
+        }
+        return result
     }
 
     @discardableResult
     public func commit(_ next: Page) throws -> Int {
-        guard next.id == page.id, next.revision == page.revision else { throw PageError.staleEdit }
-        let heads = document.heads()
+        guard next.revision == page.revision else { throw PageError.staleEdit }
+        return try commitDraft(next, from: page).merged.revision
+    }
+
+    /// A frame may already be on screen when a remote commit lands. Author
+    /// those keystrokes against their actual base, then merge into current heads.
+    public func commitDraft(_ next: Page, from base: Page) throws -> (draft: Page, merged: Page) {
+        guard next.id == page.id, base.id == page.id, let heads = base.frontier.heads(),
+              !heads.isEmpty else { throw PageError.staleEdit }
+        let current = document.heads()
+        let concurrent = current != heads
+        let branch = concurrent ? try document.forkAt(heads: heads) : document
         let op = UUID().uuidString
         do {
-            let fields = try Self.fields(document)
-            if next.text != page.text {
-                try document.updateText(obj: fields.text, value: next.text)
+            let fields = try Self.fields(branch)
+            if next.text != base.text { try branch.updateText(obj: fields.text, value: next.text) }
+            if next.drawing != base.drawing || next.drawing.strokes.map(\.id) != base.drawing.strokes.map(\.id) {
+                try Self.updateInk(next.drawing, from: base, document: branch, order: fields.order, ink: fields.ink)
             }
-            if next.drawing != page.drawing || next.drawing.strokes.map(\.id) != page.drawing.strokes.map(\.id) {
-                try updateInk(next.drawing, order: fields.order, ink: fields.ink)
-            }
-            document.commitWith(message: op)
-            let changes = try document.encodeChangesSince(heads: heads)
-            guard !changes.isEmpty else { return page.revision }
-            let revision = page.revision + 1
-            try queue.write { db in
-                try db.execute(sql: "INSERT INTO commits VALUES (?, ?, ?)", arguments: [revision, op, changes])
-            }
-            page = next
-            page.revision = revision
-            return revision
+            branch.commitWith(message: op)
+            let changes = try branch.encodeChangesSince(heads: heads)
+            guard !changes.isEmpty else { return (base, page) }
+            var draft = next
+            draft.frontier = branch.heads().raw()
+            draft.revision = page.revision + 1
+            if concurrent { try document.applyEncodedChanges(encoded: changes) }
+            let merged = concurrent ? try Self.decode(document, revision: draft.revision) : draft
+            try persist(operation: op, payload: changes, revision: merged.revision)
+            page = merged
+            return (draft, merged)
         } catch {
-            // Discard any speculative Automerge writes, including a failed SQLite commit.
-            document = try document.forkAt(heads: heads)
+            document = try document.forkAt(heads: current)
             throw error
         }
     }
 
-    private func updateInk(_ drawing: PKDrawing, order: ObjId, ink: ObjId) throws {
+    private func persist(operation: String, payload: Data, revision: Int, sequence: Int? = nil) throws {
+        try queue.write { db in
+            try db.execute(sql: "INSERT INTO commits VALUES (?, ?, ?)", arguments: [revision, operation, payload])
+            if let sequence {
+                try db.execute(sql: "INSERT INTO receipts VALUES (?, ?)", arguments: [sequence, operation])
+            }
+        }
+        if sequence == nil { wake?.yield() }
+    }
+
+    private static func updateInk(_ drawing: PKDrawing, from page: Page, document: Document, order: ObjId, ink: ObjId) throws {
         let before = page.drawing.strokes
         let after = drawing.strokes
         let old = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0) })
         let ids = after.map(\.id)
         let remaining = Set(ids)
         guard remaining.count == ids.count else { throw PageError.invalidDocument }
-        for change in ids.difference(from: before.map(\.id)) {
+        let original = try document.values(obj: order).map { value -> UUID in
+            guard case let .Scalar(.String(raw)) = value, let id = UUID(uuidString: raw) else {
+                throw PageError.invalidDocument
+            }
+            return id
+        }
+        for change in ids.difference(from: original) {
             switch change {
             case let .remove(offset, id, _):
                 try document.delete(obj: order, index: UInt64(offset))
@@ -138,12 +194,115 @@ public actor PageStore {
             }
         }
         for stroke in after {
-            // A PKDrawing has its own identity, so two new one-stroke drawings
-            // compare unequal. Compare native stroke references before encoding.
-            if let prior = old[stroke.id],
-               (prior as PKStrokeReference) === (stroke as PKStrokeReference) { continue }
+            // Rebuilding a PKDrawing may replace wrappers even on unchanged strokes.
+            if let prior = old[stroke.id], prior.matches(stroke) { continue }
             let single = PKDrawing(strokes: [stroke])
             try document.put(obj: ink, key: stroke.id.uuidString, value: .Bytes(single.dataRepresentation()))
+        }
+    }
+}
+
+extension PKStroke {
+    public func matches(_ other: PKStroke) -> Bool {
+        if (self as PKStrokeReference) === (other as PKStrokeReference) { return true }
+        return id == other.id && transform == other.transform && path.id == other.path.id
+            && randomSeed == other.randomSeed && ink.inkType == other.ink.inkType
+            && ink.color == other.ink.color && mask == other.mask
+            && renderGroupID == other.renderGroupID && renderState == other.renderState
+    }
+}
+
+private func digest(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+
+public struct ChangePacket: Codable, Sendable, Equatable {
+    public let operation: String
+    public let payload: Data
+}
+
+public enum SyncError: Error {
+    case notShared, missingSequence, operationMismatch, invalidMessage, invalidPairing
+}
+
+extension PageStore {
+    public func cursor() throws -> Int {
+        guard room != nil else { throw SyncError.notShared }
+        return try queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT max(sequence) FROM receipts") ?? 0
+        }
+    }
+
+    public func pending(limit: Int = 32) throws -> [ChangePacket] {
+        guard room != nil else { throw SyncError.notShared }
+        return try queue.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT operation, payload FROM commits
+                WHERE revision > 0 AND NOT EXISTS (
+                    SELECT 1 FROM receipts WHERE receipts.operation = commits.operation
+                ) ORDER BY revision LIMIT ?
+                """, arguments: [limit]).map { ChangePacket(operation: $0["operation"], payload: $0["payload"]) }
+        }
+    }
+
+    // Echo of a local operation acknowledges durable relay storage. Remote
+    // changes and their cursor commit together or neither advances.
+    @discardableResult
+    public func receive(_ packet: ChangePacket, sequence: Int) throws -> Page? {
+        let previous = try cursor()
+        guard sequence > 0, sequence <= previous + 1 else { throw SyncError.missingSequence }
+        let known = try queue.write { db -> Bool in
+            if let data = try Data.fetchOne(db, sql: "SELECT payload FROM commits WHERE operation = ?", arguments: [packet.operation]) {
+                guard data == packet.payload else { throw SyncError.operationMismatch }
+                if sequence <= previous {
+                    let id = try String.fetchOne(db, sql: "SELECT operation FROM receipts WHERE sequence = ?", arguments: [sequence])
+                    guard id == packet.operation else { throw SyncError.operationMismatch }
+                } else {
+                    try db.execute(sql: "INSERT INTO receipts VALUES (?, ?)", arguments: [sequence, packet.operation])
+                }
+                return true
+            }
+            guard sequence > previous else { throw SyncError.operationMismatch }
+            return false
+        }
+        if known { return nil }
+        let heads = document.heads()
+        do {
+            try document.applyEncodedChanges(encoded: packet.payload)
+            guard document.heads() != heads else { throw SyncError.invalidMessage }
+            let merged = try Self.decode(document, revision: page.revision + 1)
+            guard merged.id == room else { throw SyncError.notShared }
+            try persist(operation: packet.operation, payload: packet.payload, revision: merged.revision, sequence: sequence)
+            page = merged
+            return merged
+        } catch {
+            document = try document.forkAt(heads: heads)
+            throw error
+        }
+    }
+
+    /// One immutable asset can arrive later than its reference. Acknowledged
+    /// bytes share the durable journal for the small M2 fixture.
+    public func registerAsset(_ hash: String, bytes: Data? = nil) throws {
+        guard room != nil, hash.count == 64, hash.allSatisfy(\.isHexDigit) else { throw SyncError.invalidMessage }
+        let op = UUID().uuidString
+        let heads = document.heads()
+        do {
+            if let bytes {
+                guard digest(bytes) == hash else { throw SyncError.invalidMessage }
+                try document.put(obj: .ROOT, key: "blob:" + hash, value: .Bytes(bytes))
+            } else {
+                try document.put(obj: .ROOT, key: "ref:" + hash, value: .Boolean(true))
+            }
+            document.commitWith(message: op)
+            let updated = try Self.decode(document, revision: page.revision + 1)
+            let data = try document.encodeChangesSince(heads: heads)
+            if data.isEmpty { return }
+            try persist(operation: op, payload: data, revision: updated.revision)
+            page = updated
+        } catch {
+            document = try document.forkAt(heads: heads)
+            throw error
         }
     }
 }

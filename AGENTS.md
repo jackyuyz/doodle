@@ -1,6 +1,6 @@
 # Doodle
 
-See [SPEC.md](SPEC.md) for the product roadmap and [docs/M1.md](docs/M1.md) for the current iPadOS and macOS prototype.
+See [SPEC.md](SPEC.md) for the product roadmap and [M1](docs/M1.md) and [M2](docs/M2.md) for the iPadOS and macOS prototype.
 
 ## Record project changes in `task.md`
 
@@ -12,7 +12,7 @@ See [SPEC.md](SPEC.md) for the product roadmap and [docs/M1.md](docs/M1.md) for 
 
 4. Preserve committed history and explain corrections. Include the corresponding log entry when committing project changes. These rules do not authorize a commit, push or amend. Record time spent, branch names, commit hashes or agent identities only when requested.
 
-5. Keep acceptance data and conclusions in the relevant milestone document, currently [docs/M1.md](docs/M1.md). Link to it from the log without duplicating the evidence. Distinguish configuration changes, verified behavior and releases. Name the environment actually tested, such as macOS, an iPad simulator or a physical iPad. Claim distribution only after it succeeds and name the channel, such as TestFlight or the App Store.
+5. Keep acceptance data and conclusions in the relevant milestone document, currently [docs/M2.md](docs/M2.md). Link to it from the log without duplicating the evidence. Distinguish configuration changes, verified behavior and releases. Name the environment actually tested, such as macOS, an iPad simulator or a physical iPad. Claim distribution only after it succeeds and name the channel, such as TestFlight or the App Store.
 
 ## Verify Doodle changes
 

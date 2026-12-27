@@ -105,3 +105,93 @@ private func database() -> URL {
     #expect(next.drawing.strokes.map(\.id) == page.drawing.strokes.map(\.id))
     #expect(next.stroke(at: CGPoint(x: 134, y: 190), radius: 5) == page.drawing.strokes[1].id)
 }
+
+@Test func concurrentInkAndDeletion() async throws {
+    let room = UUID()
+    let url = database()
+    let a = try PageStore(url: database(), room: room)
+    let b = try PageStore(url: url, room: room)
+    var seed = await a.load()
+    seed.drawing = SampleInk.parabola()
+    try await a.commit(seed)
+    let first = try #require(try await a.pending().first)
+    for store in [a, b] { try await store.receive(first, sequence: 1) }
+    var left = await a.load()
+    var right = await b.load()
+    let id = try #require(left.drawing.strokes.first?.id)
+    left.drawing = left.moving([id], by: CGSize(width: 14, height: 9))
+    left.drawing.strokes.append(SampleInk.parabola().strokes[1])
+    right.drawing.strokes.removeFirst()
+    right.drawing.strokes.append(SampleInk.parabola().strokes[2])
+    right.text = "Graph"
+    try await a.commit(left)
+    try await b.commit(right)
+    let move = try #require(try await a.pending().first)
+    let erase = try #require(try await b.pending().first)
+    print("Ink payloads in bytes · seed \(first.payload.count), move + insert \(move.payload.count), delete + insert + text \(erase.payload.count)")
+    #expect(move.payload.count < first.payload.count)
+    #expect(erase.payload.count < first.payload.count)
+    for store in [a, b] {
+        try await store.receive(erase, sequence: 2)
+        try await store.receive(erase, sequence: 2)
+        try await store.receive(move, sequence: 3)
+    }
+    let final = await a.load()
+    let restored = try await PageStore(url: url, room: room).load()
+    let ids = final.drawing.strokes.map(\.id)
+    #expect(ids == restored.drawing.strokes.map(\.id))
+    #expect(Set(ids) == Set(left.drawing.strokes.map(\.id) + right.drawing.strokes.map(\.id)).subtracting([id]))
+    #expect(ids.count == 12)
+    #expect(final.hiddenConflicts == [id])
+    #expect(restored.hiddenConflicts == [id])
+    #expect(restored.text == "Graph" && final.text == "Graph")
+}
+
+@Test func undoRespectsPeerInk() throws {
+    let page = Page(drawing: SampleInk.parabola())
+    let id = try #require(page.drawing.strokes.first?.id)
+    let moved = page.moving([id], by: CGSize(width: 80, height: 0))
+    let edit = InkEdit(before: page.drawing, after: moved)
+    var current = moved
+    let remote = SampleInk.parabola().strokes[0]
+    current.strokes.append(remote)
+    let result = try #require(edit.applied(to: current, undo: true))
+    #expect(result.strokes.first?.transform == page.drawing.strokes.first?.transform)
+    #expect(result.strokes.last?.id == remote.id)
+    current.strokes.removeFirst()
+    #expect(edit.applied(to: current, undo: true) == nil)
+}
+
+@Test func smallChangesAndUndoAfterReplay() async throws {
+    let room = UUID()
+    let a = try PageStore(url: database(), room: room)
+    let b = try PageStore(url: database(), room: room)
+    var page = await a.load()
+    page.drawing = SampleInk.parabola()
+    try await a.commit(page)
+    let seed = try #require(try await a.pending().first)
+    for store in [a, b] { try await store.receive(seed, sequence: 1) }
+    page = await a.load()
+    let original = page.drawing
+    page.drawing.strokes.append(SampleInk.parabola().strokes[1])
+    let edit = InkEdit(before: original, after: page.drawing)
+    try await a.commit(page)
+    let stroke = try #require(try await a.pending().first)
+    for store in [a, b] { try await store.receive(stroke, sequence: 2) }
+    var peer = await b.load()
+    peer.text = "x"
+    try await b.commit(peer)
+    let character = try #require(try await b.pending().first)
+    for store in [a, b] { try await store.receive(character, sequence: 3) }
+    print("Delta bytes · seed \(seed.payload.count), one stroke \(stroke.payload.count), one character \(character.payload.count)")
+    #expect(stroke.payload.count < seed.payload.count / 2)
+    #expect(character.payload.count < seed.payload.count / 2)
+    page = await a.load()
+    page.drawing = try #require(edit.applied(to: page.drawing, undo: true))
+    try await a.commit(page)
+    let undo = try #require(try await a.pending().first)
+    try await b.receive(undo, sequence: 4)
+    let final = await b.load()
+    #expect(final.text == "x")
+    #expect(final.drawing.strokes.map(\.id) == original.strokes.map(\.id))
+}

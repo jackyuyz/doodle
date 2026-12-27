@@ -9,6 +9,9 @@ public struct Page: Sendable {
     public var drawing: PKDrawing
     public var text: String
     public var revision: Int
+    public internal(set) var pendingAssets = Set<String>()
+    public internal(set) var hiddenConflicts = Set<UUID>()
+    var frontier = Data()
 
     public init(id: UUID = UUID(), drawing: PKDrawing = .init(), text: String = "", revision: Int = 0) {
         self.id = id

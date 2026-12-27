@@ -69,6 +69,9 @@ struct InkCanvas: UIViewRepresentable {
             DispatchQueue.main.async { self.loadIfNeeded(canvasView) }
         }
 
+        func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) { editor.beginStroke() }
+        func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) { editor.endStroke() }
+
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
             if loaded { editor.changeInk(canvasView.drawing) }
         }
@@ -226,6 +229,7 @@ struct LassoOverlay: UIViewRepresentable {
             let delta = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
             switch pan.state {
             case .began:
+                editor.beginStroke()
                 if region.isNull || !region.insetBy(dx: -12, dy: -12).contains(origin) {
                     trace = UIBezierPath()
                     trace?.move(to: origin)
@@ -248,7 +252,9 @@ struct LassoOverlay: UIViewRepresentable {
                         editor.changeInk(editor.page.moving(editor.selected, by: CGSize(width: x, height: y)))
                     }
                 }
+                if pan.state == .ended { editor.endStroke() }
             default:
+                editor.endStroke()
                 trace = nil
                 showRegion(region)
             }

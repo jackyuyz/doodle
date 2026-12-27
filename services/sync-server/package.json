@@ -1,0 +1,22 @@
+{
+  "name": "doodle-sync",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "lan": "sh lan.sh",
+    "start": "node server.ts",
+    "test": "node --test server.test.ts",
+    "check": "tsc --noEmit --strict --target es2023 --module nodenext --allowImportingTsExtensions server.ts server.test.ts"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/ws": "^8.18.2",
+    "typescript": "^5.9.3"
+  }
+}

@@ -4,3 +4,6 @@
 DerivedData/
 xcuserdata/
 *.xcuserstate
+node_modules/
+*.doodlepair
+*.pem

@@ -52,28 +52,150 @@ final class Editor {
     }
 
     private var store: PageStore?
+    private var base = Page()
     private var dirty = false
-    private var past = [PKDrawing]()
-    private var future = [PKDrawing]()
+    private var pendingRemote: Page?
+    private var past = [InkEdit]()
+    private var future = [InkEdit]()
     var canUndo: Bool { !past.isEmpty }
     var canRedo: Bool { !future.isEmpty }
+    var blockedUndo = false
+    var showSync = false
+    var pairing: Pairing?
+    var shared = false
+    var paused = false
+    var syncStatus = "Local only"
+    @ObservationIgnored private var connection: Task<Void, Never>?
+    private var connectionID = UUID()
+    private var strokeActive = false
+    private var gestureEnd: Task<Void, Never>?
 
     func open() async {
         guard !ready else { return }
+        var url = Invitation.directory.appending(path: "page.sqlite")
+        #if DEBUG
+        // Hosted Mac tests must never connect to a developer's paired notebook.
+        #if os(macOS)
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            await load(URL.temporaryDirectory.appending(path: "host-\(UUID()).sqlite"), pairing: nil)
+            return
+        }
+        #endif
+        if let key = ProcessInfo.processInfo.environment["DOODLE_TEST_PAGE"], let id = UUID(uuidString: key) {
+            url = Invitation.directory.appending(path: "test-\(id).sqlite")
+            await load(url, pairing: nil)
+            return
+        }
+        #endif
+        pairing = Invitation.load()
+        if let pairing, (UserDefaults.standard.object(forKey: "openSharedPage") as? Bool) ?? true {
+            await switchPage(to: pairing)
+        } else {
+            await load(url, pairing: nil)
+        }
+    }
+
+    func switchPage(to pair: Pairing?) async {
+        guard !saving, !dirty else { return }
+        let name = pair.map { "shared-\($0.room.uuidString).sqlite" } ?? "page.sqlite"
+        await load(Invitation.directory.appending(path: name), pairing: pair)
+        if ready { UserDefaults.standard.set(shared, forKey: "openSharedPage") }
+    }
+
+    private func load(_ url: URL, pairing pair: Pairing?) async {
+        stopSync()
+        gestureEnd?.cancel()
+        ready = false
+        await connection?.value
         failure = nil
         do {
-            let directory = URL.applicationSupportDirectory.appending(path: "Doodle")
-            var url = directory.appending(path: "page.sqlite")
-            #if DEBUG
-            if let key = ProcessInfo.processInfo.environment["DOODLE_TEST_PAGE"], let id = UUID(uuidString: key) {
-                url = directory.appending(path: "test-\(id).sqlite")
-            }
-            #endif
-            let db = try await Task.detached { try PageStore(url: url) }.value
-            page = await db.load()
+            let db = try await Task.detached { try PageStore(url: url, room: pair?.room) }.value
+            base = await db.load()
+            page = base
             store = db
+            pendingRemote = nil
+            selected.removeAll()
+            past.removeAll()
+            future.removeAll()
+            tool = .pen
+            zoom = 1
+            strokeActive = false
+            shared = pair != nil
+            if let pair { pairing = pair }
+            paused = shared && UserDefaults.standard.bool(forKey: "syncPaused")
             ready = true
+            startSync()
         } catch { failure = error.localizedDescription }
+    }
+
+    func togglePause() {
+        paused.toggle()
+        UserDefaults.standard.set(paused, forKey: "syncPaused")
+        startSync()
+    }
+
+    deinit { connection?.cancel() }
+
+    func stopSync() {
+        connectionID = UUID()
+        connection?.cancel()
+    }
+
+    func startSync() {
+        stopSync()
+        guard shared, let pairing, let store else { syncStatus = "Local only"; return }
+        guard !paused else { syncStatus = "Paused"; return }
+        let id = connectionID
+        syncStatus = "Connecting…"
+        let session = SyncSession(store: store, pairing: pairing) { [weak self] event in
+            await self?.handle(event, id: id)
+        }
+        let previous = connection
+        connection = Task {
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await session.run()
+        }
+    }
+
+    private func handle(_ event: SyncEvent, id: UUID) {
+        guard id == connectionID else { return }
+        switch event {
+        case .connecting: syncStatus = "Connecting…"
+        case .offline: syncStatus = "Offline · retrying"
+        case .sending: syncStatus = "Syncing…"
+        case .synced: syncStatus = "Synced"
+        case .rejected: syncStatus = "Check connection"
+        case .received(let update):
+            if update.revision > base.revision {
+                pendingRemote = update
+                applyRemoteIfIdle()
+            }
+        }
+    }
+
+    func beginStroke() {
+        gestureEnd?.cancel()
+        strokeActive = true
+    }
+
+    func endStroke() {
+        gestureEnd?.cancel()
+        gestureEnd = Task {
+            // PencilKit can deliver final pressure samples after tool lift.
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            strokeActive = false
+            applyRemoteIfIdle()
+        }
+    }
+
+    private func applyRemoteIfIdle() {
+        guard !dirty, !saving, !strokeActive, let next = pendingRemote else { return }
+        pendingRemote = nil
+        guard next.revision >= base.revision else { return }
+        base = next
+        page = next
+        selected.formIntersection(page.drawing.strokes.map(\.id))
     }
 
     func setText(_ text: String) {
@@ -84,22 +206,26 @@ final class Editor {
 
     func changeInk(_ next: PKDrawing) {
         guard next != page.drawing else { return }
-        past.append(page.drawing)
+        past.append(InkEdit(before: page.drawing, after: next))
         if past.count > 60 { past.removeFirst() }
         future.removeAll()
         replaceInk(next)
     }
 
     func undo() {
-        guard let previous = past.popLast() else { return }
-        future.append(page.drawing)
-        replaceInk(previous)
+        guard let edit = past.last else { return }
+        guard let result = edit.applied(to: page.drawing, undo: true) else { blockedUndo = true; return }
+        past.removeLast()
+        future.append(edit)
+        replaceInk(result)
     }
 
     func redo() {
-        guard let next = future.popLast() else { return }
-        past.append(page.drawing)
-        replaceInk(next)
+        guard let edit = future.last else { return }
+        guard let result = edit.applied(to: page.drawing, undo: false) else { blockedUndo = true; return }
+        future.removeLast()
+        past.append(edit)
+        replaceInk(result)
     }
 
     private func replaceInk(_ next: PKDrawing) {
@@ -108,21 +234,26 @@ final class Editor {
         save()
     }
 
-    // One in-flight writer. While it is saving, coalesce changes into the
-    // next page projection. Never publish "saved" for an older revision.
     func save() {
         dirty = true
         guard !saving, let store else { return }
         failure = nil
         saving = true
         Task {
-            defer { saving = false }
+            defer {
+                saving = false
+                applyRemoteIfIdle()
+            }
             do {
                 while dirty {
                     dirty = false
                     let snapshot = page
-                    let revision = try await store.commit(snapshot)
-                    page.revision = revision
+                    let result = try await store.commitDraft(snapshot, from: base)
+                    base = result.draft
+                    page.revision = base.revision
+                    if result.merged.revision >= (pendingRemote?.revision ?? 0) {
+                        pendingRemote = result.merged
+                    }
                 }
             } catch {
                 dirty = true
@@ -149,6 +280,7 @@ private let accent = Color(red: 0.04, green: 0.43, blue: 0.36)
 private let workspace = Color(red: 0.933, green: 0.946, blue: 0.94)
 
 struct Notebook: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var editor = Editor()
     @State private var exporting = false
     @State private var importing = false
@@ -185,6 +317,13 @@ struct Notebook: View {
         .preferredColorScheme(.light)
         .tint(accent)
         .task { await editor.open() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && editor.ready && editor.shared { editor.startSync() }
+        }
+        .sheet(isPresented: $editor.showSync) { SyncPanel(editor: editor) }
+        .alert("Ink Has Changed", isPresented: $editor.blockedUndo) {
+            Button("OK") {}
+        } message: { Text("Another device changed these strokes. This action can’t be applied safely.") }
         .fileExporter(isPresented: $exporting, document: exporting ? InkFile(editor.page.drawing) : nil,
                       contentType: .data, defaultFilename: "Doodle.drawing") { result in
             if case let .failure(e) = result { error = e.localizedDescription }
@@ -207,7 +346,7 @@ struct Notebook: View {
         HStack(spacing: 12) {
             Image(systemName: "scribble.variable").font(.title2.bold()).foregroundStyle(accent)
             ViewThatFits {
-                Text("Doodle").font(.system(size: 22, weight: .bold, design: .rounded))
+                Text(editor.shared ? "Shared Page" : "Doodle").font(.system(size: 22, weight: .bold, design: .rounded))
                 EmptyView()
             }
             Spacer()
@@ -229,6 +368,7 @@ struct Notebook: View {
                 .disabled(!editor.canRedo).accessibilityIdentifier("redoInk")
             Spacer()
             Menu {
+                Button("Page Sync", systemImage: "arrow.triangle.2.circlepath") { editor.showSync = true }
                 Button("Insert Sample Drawing", systemImage: "function") {
                     editor.changeInk(editor.page.drawing.appending(SampleInk.parabola()))
                 }
@@ -268,6 +408,13 @@ struct Notebook: View {
                       systemImage: editor.saving ? "clock" : "checkmark.circle.fill")
                     .foregroundStyle(accent).accessibilityIdentifier("saveState")
             }
+            Spacer()
+            Button(editor.shared ? editor.syncStatus : "Sync", systemImage: "arrow.triangle.2.circlepath") {
+                editor.showSync = true
+            }
+            .foregroundStyle(accent).accessibilityIdentifier("sync")
+            if !editor.page.pendingAssets.isEmpty { Text("Waiting for attachment…") }
+            if !editor.page.hiddenConflicts.isEmpty { Text("Conflicting strokes hidden") }
             Spacer()
             Text(editor.strokeCountLabel)
                 .accessibilityIdentifier("inkCount")

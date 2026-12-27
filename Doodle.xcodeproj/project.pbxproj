@@ -12,6 +12,10 @@
 		39552CD4FA6F2C1092CA6622 /* DoodleKit in Frameworks */ = {isa = PBXBuildFile; productRef = BD82C9D70B6FB34D5077F1F0 /* DoodleKit */; };
 		4DB8C79378A9B706975DD1B9 /* DoodleApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2D3DA12142AC788A0359E90 /* DoodleApp.swift */; };
 		631AA6F9C1B00589AA1AAF68 /* EditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFE024708FCEA8BC96DBC59 /* EditorTests.swift */; };
+		6ED8245155448E94B8D1A9B0 /* InkEdit.swift in Sources */ = {isa = PBXBuildFile; fileRef = E78764B2ADF9F9A270E2693F /* InkEdit.swift */; };
+		8AB604170A305EB0B6CB7D7B /* SyncPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6931EAE50F8A44E800396F7E /* SyncPanel.swift */; };
+		8DAA9E64B6129C0CE14AE072 /* InkEdit.swift in Sources */ = {isa = PBXBuildFile; fileRef = E78764B2ADF9F9A270E2693F /* InkEdit.swift */; };
+		A2B6D74195D0C601172FA682 /* SyncPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6931EAE50F8A44E800396F7E /* SyncPanel.swift */; };
 		A5F5C8AF003EC77590F2E2E5 /* DoodleApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2D3DA12142AC788A0359E90 /* DoodleApp.swift */; };
 		C9DB4D75C0992FE1B3B9D065 /* HostTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5CF596804F28B31A0671CD0 /* HostTests.swift */; };
 		F4BBB164EDA6E92CE2985CEF /* SimulatorPage.sqlite in Resources */ = {isa = PBXBuildFile; fileRef = 565C7AE06F785B6BE1EE833A /* SimulatorPage.sqlite */; };
@@ -42,11 +46,13 @@
 		3C95887F9929C480E261E118 /* InkCanvas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkCanvas.swift; sourceTree = "<group>"; };
 		565C7AE06F785B6BE1EE833A /* SimulatorPage.sqlite */ = {isa = PBXFileReference; lastKnownFileType = file; path = SimulatorPage.sqlite; sourceTree = "<group>"; };
 		649EE412E41271C22BE65F95 /* InkPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkPreview.swift; sourceTree = "<group>"; };
+		6931EAE50F8A44E800396F7E /* SyncPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncPanel.swift; sourceTree = "<group>"; };
 		7187B7778398F2AC4B3CA415 /* DoodlePadUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = DoodlePadUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B2D3DA12142AC788A0359E90 /* DoodleApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoodleApp.swift; sourceTree = "<group>"; };
 		B4D62E66E1A017B99222187E /* DoodleKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = DoodleKit; path = packages/DoodleKit; sourceTree = SOURCE_ROOT; };
 		B5178FC4AD1E12C760BBE079 /* DoodlePad.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DoodlePad.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C5CF596804F28B31A0671CD0 /* HostTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostTests.swift; sourceTree = "<group>"; };
+		E78764B2ADF9F9A270E2693F /* InkEdit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkEdit.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -92,6 +98,8 @@
 			isa = PBXGroup;
 			children = (
 				B2D3DA12142AC788A0359E90 /* DoodleApp.swift */,
+				E78764B2ADF9F9A270E2693F /* InkEdit.swift */,
+				6931EAE50F8A44E800396F7E /* SyncPanel.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -318,7 +326,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				4DB8C79378A9B706975DD1B9 /* DoodleApp.swift in Sources */,
+				8DAA9E64B6129C0CE14AE072 /* InkEdit.swift in Sources */,
 				102A4BB2EE29BB2EC1833E16 /* InkPreview.swift in Sources */,
+				A2B6D74195D0C601172FA682 /* SyncPanel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -328,6 +338,8 @@
 			files = (
 				A5F5C8AF003EC77590F2E2E5 /* DoodleApp.swift in Sources */,
 				223AEA0E793F4A3C2287E1D0 /* InkCanvas.swift in Sources */,
+				6ED8245155448E94B8D1A9B0 /* InkEdit.swift in Sources */,
+				8AB604170A305EB0B6CB7D7B /* SyncPanel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -369,6 +381,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_APP_SANDBOX = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -428,6 +441,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Doodle;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Mac to sync the shared page.";
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				MARKETING_VERSION = 0.1;
@@ -495,6 +509,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Doodle;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Mac to sync the shared page.";
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				MARKETING_VERSION = 0.1;
@@ -533,6 +548,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_APP_SANDBOX = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
