@@ -1,12 +1,12 @@
 # Doodle — AI-Native Notebook
 ## Product and Technical Specification
 
-**Version:** 0.1 (initial product and engineering specification)  
+**Version:** 0.2 (MVP scope and Phase 0 validation plan)\
 **Date:** December 27, 2026  
 **Project name:** Doodle  
 **Recommended GitHub repository:** `doodle`  
 **Primary platforms:** iPadOS and macOS  
-**Status:** Product direction agreed; technical design subject to proof-of-concept validation.
+**Status:** MVP defined. Phase 0 is planned. No implementation or benchmark results are implied.
 
 > An AI-native, local-first notebook where people and AI agents can read, write, and think together.
 
@@ -43,6 +43,23 @@ A student should be able to write a formula on an iPad, see the ink appear on a 
 ---
 
 ## 2. Product Requirements
+
+### 2.0 MVP release scope
+
+The first release serves one person studying a technical subject across an iPad and a Mac. The core workflow is **write, sync, ask, and insert**. Write a derivation on iPad, add typed context on Mac, select a step, ask OpenAI for an explanation and keep an editable answer beside the original work.
+
+This section defines the Phase 1 release boundary. Section 10 defines the smaller Phase 0 experiment. The remaining product sections describe the longer-term design where they extend beyond this table.
+
+| Area | Required for Phase 1 MVP | Deferred beyond MVP |
+|---|---|---|
+| Notebook | Create, rename, reopen and delete notebooks and pages with recovery, navigate and reorder pages, export a readable PDF | Folders, advanced templates, full-text search, Markdown and lossless interchange |
+| Canvas | Fixed pages, zoom/pan, iPad pen and highlighter, whole-stroke eraser, lasso, move, editable plain text blocks on both devices, undo/redo | Partial stroke erasure, rich text, flowing Document Mode, full drawing tools on Mac |
+| PDF | Import a multi-page PDF as immutable backgrounds, annotate separately, select a region for AI, export annotated pages without changing the source | Scanning, exam reset, editing original PDF content |
+| Continuity | Local use without sign-in, offline reopen/edit of local content, visible save/sync status, opt-in authenticated sync between one user's devices, automatic reconnect | Multi-user sharing, live cursors, in-progress stroke streaming, companion mode |
+| AI | OpenAI with a user-supplied API key on either device, explicit selection and question, preview, dismiss or insert an anchored explanation or editable LaTeX formula, attribution and selective undo | Other providers, managed credits, proactive AI, automatic edits, charts, cross-notebook retrieval, full semantic ink pipeline |
+| Later workflows | No additional release requirements | Recording, transcription, study aids, external agents, MCP and Web client |
+
+**Release check.** A user can complete the core workflow on blank paper and an imported PDF, edit an inserted formula from the other device, undo an AI insertion without losing unrelated work, and reopen the notebook offline. A second device without an API key can display and edit accepted content. Without any key, all non-AI features remain available.
 
 ### 2.1 Notebook and library
 
@@ -135,6 +152,14 @@ JSON is the logical model, not a requirement to send every coordinate as uncompr
 
 The authoritative document contains authored objects and user-approved edits. Semantic analysis is derived and may be rebuilt. A detected formula is initially a semantic view of raw ink, not a duplicate visibly rendered object. Create a new rendered formula only when requested or accepted. User-corrected semantic labels are authored data and must not be silently overwritten by re-recognition.
 
+**State ownership and identity**
+
+- The versioned document model defines the editing rules. Its durable collaborative state and referenced immutable assets together are authoritative. Persist local commits before acknowledging a save. Preserve the original ink payload and a stable mapping to its strokes across reloads and devices.
+- The CRDT represents the editable state. SQLite can persist changes, asset manifests, the outbox and rebuildable indexes. Native drawing views and JSON/Markdown projections must never evolve into competing editable copies.
+- A stroke is the smallest independently addressable ink unit in the MVP. A group references strokes for selection and movement. A semantic region may reference any subset of strokes across groups. Regrouping or re-recognition must preserve stroke identity and existing references.
+- Use page-local logical units, top-left origin, positive x right and y down. Store page size and object transforms. Apply zoom, pan, display scale and PDF rotation/crop transforms at the view boundary. A PDF-only selection can anchor to a source asset, page and page-local region without any stroke IDs.
+- Distinguish content changes from placement changes. Moving a target moves its annotation. Changing referenced content marks the explanation stale. Deleting the target leaves a recoverable detached annotation, and restoring the same target restores the link after revalidation. Never silently attach it to nearby ink.
+
 ### 3.3 Example document objects
 
 Illustrative schema sketch (not yet a frozen wire format):
@@ -199,6 +224,8 @@ The production document should additionally define:
 
 ### 3.4 Semantic Ink Engine
 
+For Phase 0 and the MVP, a selected visual crop and the user's question are sufficient to request an explanation. Keep source IDs, revisions and geometry locally for validation. Include selected typed text or existing recognition results when available. The complete pipeline below is a Phase 2 enhancement.
+
 Implement a module that converts raw ink and other note content into meaningful semantic objects and maintains references back to the source.
 
 Pipeline:
@@ -217,6 +244,8 @@ Prefer on-device recognition for ordinary handwriting when high quality and avai
 For advanced math and diagram semantics, investigate MyScript iink SDK/JIIX and multimodal models. Use them selectively when on-device transcription is insufficient; evaluate integration complexity, privacy, license cost and recognition quality before committing to a vendor.
 
 ### 3.5 AI context representation
+
+For the MVP, default to the explicit selection only. Render selected objects in isolation or mask outside the selected region. Let the user inspect the actual outgoing image and text before sending. Expanding the selection requires a user action. The broader retrieval capabilities below are for later phases.
 
 Give an agent a compact context package rather than raw full-document drawings:
 
@@ -247,6 +276,8 @@ These are implementation and design references rather than a claim that one libr
 ### 4.1 Agent design
 
 Treat an AI agent as an authorized document collaborator with a limited set of typed, validated operations. Agents should not mutate raw document files, bypass sync, or overwrite arbitrary JSON supplied by a model.
+
+For Phase 0 and Phase 1, expose only the current selection as input and allow proposals for `add_annotation` and `insert_formula`. The client binds the response to the original selection. Only the user can authorize insertion. Transaction application is internal to Doodle. The tables below describe the wider tool catalog for future expansion.
 
 Read tools:
 
@@ -296,13 +327,13 @@ AI charts and equations should use structured function expressions, LaTeX or typ
 
 ### 4.2 Circle to Ask AI
 
-Primary UX:
-1. User selects the lasso tool and circles handwriting, a PDF region or objects.
-2. App determines the selected strokes/objects via geometry and IDs, preserving source references.
-3. Show a small native contextual menu: **Ask AI**, Explain, Check, Solve, Translate, Convert, Visualize, Copy, Generate Example and other applicable actions.
-4. Agent receives selection, semantic representation, visual crop and relevant nearby context.
-5. Result appears in a compact response surface; user can insert or attach it to the page.
-6. Agent-generated edits synchronize in the same notebook.
+MVP interaction:
+1. Lasso handwriting on iPad or select a region with the pointer on Mac. Capture the source IDs or PDF region, content revisions and placement.
+2. Choose **Ask AI**, enter a question or use **Explain**, inspect the selected context and send explicitly.
+3. Show the answer in a temporary panel. Dismissal leaves the notebook unchanged. A response alone never creates a synchronized object.
+4. Offer **Attach explanation** or **Insert formula** when the response supports it. Preview placement beside the source, with a movable or collapsed annotation if space is limited. Keep formula source editable as LaTeX.
+5. On confirmation, validate the proposal against the current target. Recompute placement after a move. Block insertion after a content change or deletion and offer to ask again. Reject invalid output without applying a partial edit.
+6. Commit once, mark the inserted object as AI-authored, sync it and allow selective undo. Keep the original ink and unrelated edits intact.
 
 MVP uses an explicit lasso tool. Later, optional freehand closed-circle gestures can invoke the menu with a deliberate hold/gesture classifier or undo, avoiding accidental activation when writing O, 0, parentheses or drawing circles.
 
@@ -327,6 +358,16 @@ AI annotations and highlights live in a distinguishable layer; support show/hide
 Expose an authenticated **Doodle MCP Server** backed by the same document APIs and permissions. Support scoped notebook access and read-only or write/proposal capabilities. External agents such as Codex, Claude Code and custom tools can read selected notes or propose structured changes without reverse-engineering UI or storage. Use separate user authorization for access and revocation; do not expose all notebooks by default.
 
 Reference: [Model Context Protocol](https://modelcontextprotocol.io/).
+
+### 4.5 OpenAI and bring your own key (BYOK)
+
+**OpenAI is the first provider.** Both native apps must let users supply their own OpenAI API key. The MVP requires no Doodle-funded AI service. Keep the provider interface replaceable and choose a model supporting image input and structured answers during Phase 0.
+
+- In **Settings → AI → OpenAI**, allow entry in a masked field, an explicit connection test without notebook content, replacement and removal. Show configuration status without revealing the saved secret. Explain that API usage can incur charges on the user's OpenAI account.
+- Before the first request, explain what leaves the device and who receives it. Keep cloud AI opt-in. Never upload notes on key entry, send background requests, queue offline prompts for later delivery or silently switch credentials/providers.
+- Phase 0 should evaluate a device-local design using a non-synchronizing Keychain item and direct requests from the user's device to OpenAI. Configure each device separately. Doodle's sync service must never receive the key. Removing the local key disables future requests on that device and leaves accepted edits intact. Explain that provider-side revocation is separate.
+- Never bundle a developer key or put secrets in notebook data, CRDT changes, exports, fixtures, logs, analytics, crash reports or model prompts. Keep credentials outside the agent's tool context. Verify the credential flow against [OpenAI key safety guidance](https://help.openai.com/en/articles/5112595-best-practices-for-api-key-safety) and [applicable terms](https://openai.com/policies/services-agreement/) before release. Document client exposure risks and any unresolved distribution constraints in Phase 0. Device-local storage alone does not settle this review.
+- Handle missing, invalid or revoked keys, model access errors, quota/rate limits, offline state, timeout and malformed responses. Give a specific recovery action, preserve the selection and avoid automatic billable retries. Existing notes and synchronization must continue to work.
 
 ---
 
@@ -397,8 +438,10 @@ flowchart LR
     C[macOS Editor] --> D[Local CRDT state + asset cache]
     B <-->|Incremental changes| E[Authenticated WebSocket Sync]
     D <-->|Incremental changes| E
-    F[AI Agent] --> G[Validated document transaction API]
-    G --> E
+    F[OpenAI response] --> G[Client preview and user confirmation]
+    G --> H1[Shared local transaction engine]
+    H1 -->|On requesting iPad| B
+    H1 -->|On requesting Mac| D
     E --> H[Durable change storage and snapshots]
     B -. Asset retrieval .-> I[Object storage]
     D -. Asset retrieval .-> I
@@ -429,6 +472,10 @@ CloudKit/iCloud can be evaluated for backup or ecosystem integrations; do not re
 - Persist snapshots and compact history according to retention rules while preserving supported undo/history and compatibility with offline clients.
 
 ### 7.3 Conflict handling
+
+Use the same local transaction engine for human edits and accepted AI proposals. Each commit carries a unique operation ID, author/device, target IDs, relevant preconditions and undo information. Persist the change and pending delivery together, or recover pending changes from durable history after a crash. Deduplicate retries. Server acknowledgement and local save are separate states.
+
+For the MVP, merge independent edits, use character-level merging within a text block, and keep a concurrently deleted object hidden with conflicting edits recoverable. Resolve simultaneous moves deterministically as whole transforms. Undo acts on the originating operation. If undo would destroy subsequent edits to the same object, surface the conflict before proceeding.
 
 CRDT convergence is not the same as semantic correctness. Define behavior for delete versus update, concurrent text changes, object moves, annotation target deletion, stale AI proposals, partial asset transfer and undo.
 
@@ -465,21 +512,21 @@ Benchmark on real iPads and Macs, with long writing sessions, large PDFs, reconn
 | Audio | AVFoundation + Apple Speech or Whisper/cloud fallback |
 | Cross-device sync | Automerge Swift + compatible sync protocol over authenticated WebSocket |
 | General backend | TypeScript/Node.js |
-| AI runtime | Provider-neutral multimodal LLM interface, structured tool calls and validation |
+| AI runtime | OpenAI first, user-supplied key, replaceable provider adapter, client-side proposal validation |
 | Vision processing | Python + FastAPI + PyTorch/OpenCV when a separate service is justified |
 | Auth/metadata | Supabase/PostgreSQL or equivalent verified service |
 | Large asset storage | S3-compatible object storage or Supabase Storage |
 | External agents | MCP Server (later) |
 | Web | Optional future client; not a prerequisite for native MVP |
 
-Keep API keys on server-side services or in secure user-authorized configuration, not in committed app binaries or repository files. Prefer on-device processing where available; cloud-only AI is allowed only with appropriate user consent and scope.
+Follow Section 4.5 for personal OpenAI credentials. Keep any Doodle-owned service secrets server-side. Notebook authentication and AI credentials have separate lifecycles.
 
 ### Backend responsibilities
 
 - Authenticate users/devices and enforce notebook/asset permissions at server boundaries.
 - Route CRDT changes and persist acknowledged data.
 - Manage blob storage, retries, signed download/upload authorization and quotas.
-- Run selected AI/transcription jobs, context minimization and per-user cost/rate controls.
+- Later, run separately authorized managed AI or transcription jobs. MVP BYOK requests are outside the sync backend.
 - Maintain schema/tool compatibility and observability.
 - Support data export, deletion and account recovery policies.
 
@@ -548,35 +595,37 @@ Use macOS/Xcode CI for native compilation and XCTest; run Linux/Node/Python serv
 
 ### Phase 0 — Architecture and technical proof of concept
 
-Goal: prove a native iPad and native Mac can edit the same ink-aware document and an AI can perform a real document operation.
+**Decision to make.** Can a real iPad and Mac share one editable page reliably, and can a user turn an OpenAI answer about selected ink into a safe, editable change? Choose the smallest viable architecture from measured results.
 
-1. Verify target OS/SDK availability, `PKDrawing`/stroke APIs, recognized handwriting APIs, native Mac rendering and Automerge Swift.
-2. Create a small shared document schema (page, ink, text, annotation, stable ID and bounds).
-3. Build a minimal native iPad canvas and Mac page viewer/editor.
-4. Implement local persistence and incremental sync using a dev sync server.
-5. Expose one selection reader and one validated additive AI tool.
-6. Run real-device sync, local persistence, offline and AI operation tests.
+**Experiment boundary.** One test identity, one notebook, one fixed page, a real Apple Pencil, two minimal native clients, one shared Swift package and one authenticated development sync service are sufficient. Use completed strokes, plain text, annotations and formulas. Use synthetic notes. No library UI, full PDF workflow, production hosting, additional AI providers, continuous OCR or live stroke streaming is required.
 
-Acceptance criteria:
-- iPad handwrites a mathematical formula; Mac shows it.
-- Mac types a text block on the same page; iPad shows it.
-- iPad lasso selection yields stable stroke/object IDs and a visual/semantic context.
-- Agent explains the selected content and adds an anchored annotation to the shared document.
-- Agent can add one valid formula, diagram or chart as an independently editable object.
-- Both clients observe committed AI changes.
-- Offline changes from both devices are merged after reconnecting, with no silent loss of independent edits.
-- AI edit can be rejected/undone without losing original handwriting or another user's unrelated edit.
+#### Required checks, in execution order
 
-Only after these are demonstrated should large UI work and the remaining features proceed.
+| ID | Exercise | Pass condition |
+|---|---|---|
+| P0-1 | Compile and run on the target iPad and Mac. Check PencilKit capture, stable stroke mapping, lasso, Mac rendering, text editing and Automerge Swift. | Record Xcode, SDKs, OS versions, hardware and dependency versions. Demonstrate a working path for each essential capability, including fallbacks. Missing optional recognition APIs do not block the experiment. |
+| P0-2 | Write a formula with multiple strokes, select a subset at different zoom levels, move it, erase a whole stroke, undo and reopen. Force quit after a confirmed local save while offline. | Surviving stroke IDs, attributes, geometry and selection mapping round-trip. All committed edits recover before network access. Drawing continues with AI and sync unavailable. |
+| P0-3 | Write on iPad and type on Mac on the same page. Inspect incremental changes and compare both views at different zoom levels. | Each device shows the other's committed edits without reloading. Ink and text align in page coordinates. Adding a stroke or character does not resend the full page. |
+| P0-4 | Disconnect both devices, make independent edits and concurrent text edits, relaunch one offline, reconnect and replay duplicate deliveries. Also test move versus delete and an asset arriving after its reference. | Both devices converge with no lost independent edits, duplicate objects or resurrected deletions. Missing assets show a recoverable pending state. Record the outcome of each conflict case. |
+| P0-5 | Exercise OpenAI BYOK setup, connection test, replacement and removal. Inspect the request destination, redacted diagnostics, synced state and exportable data using a synthetic sentinel credential in tests. | A valid user key enables a real request. The secret stays out of shared state and diagnostics. A device without a key can edit and sync. Record the credential review and any risks under Section 4.5. |
+| P0-6 | Disable OCR, lasso a handwritten equation and ask OpenAI to explain one step. Inspect the outgoing crop and text. Test missing/invalid keys, quota errors, timeouts and malformed output with simulated failures. | A real multimodal response addresses the selected step, checked against a known example. Unselected notes stay out of the request. Failure and dismissal leave the document unchanged. Mocks alone cannot pass the live test. |
+| P0-7 | In separate trials accept an anchored explanation and a formula. Edit the LaTeX on Mac. Move, modify or delete the source while another answer is pending. Undo an insertion after an unrelated edit on the other device. | Each accepted object appears once on both clients with attribution. Anchors follow movement, stale proposals cannot commit, and undo preserves the original ink and unrelated edits. |
 
-### Phase 1 — Core native notebook
-- Notebook library, folders, pages, canvas/typed blocks, editing tools, PDF import, local persistence and reliable sync.
-- Native adaptive iPad/Mac experience, basic search, undo/redo, sync status and export.
-- Instrument drawing and synchronization; cover large documents and reconnection.
+#### Measurements and architecture decisions
+
+- **Propagation.** Measure from local commit to the first remote frame showing that edit, using synchronized clocks with recorded error or a common video timebase. Collect at least 100 small edits per direction on a documented healthy network. Record round-trip time, packet loss, sample counts, median and P95 separately for ink and text. The initial target is P95 below 500 ms in each direction.
+- **Drawing and scale.** Compare drawing with sync disabled and enabled, including an outstanding AI request. Record frame stalls, page-open time, peak memory, persisted history size, bytes per edit and reconnect time at 1,000, 10,000 and 50,000 strokes. Include a sustained writing session and report duration. Use a 100-page PDF fixture during Phase 1 once import exists.
+- **Storage choice.** Start with Automerge Swift and per-stroke identity. If measurements show excessive change size, memory or history growth, compare compact immutable ink payloads with CRDT-managed references using the same fixtures. Record the chosen encoding, partitioning, recovery and undo trade-offs before committing to the design.
+
+**Exit criteria.** Record pass, fail or blocked for P0-1 through P0-7 with evidence, reproduction steps and outstanding decisions. All seven must pass before expanding to Phase 1. Missing hardware or credentials leave the relevant check blocked. Data loss, credential leakage and unauthorized edits are blockers at any scale. Performance figures are engineering targets. Document misses, a mitigation and a retest plan. Stress-test sizes are measurement points only.
+
+### Phase 1 — First usable AI notebook
+
+Deliver the release scope and workflow in Section 2.0. Expand the proven single page to notebook management, multi-page PDF backgrounds, basic tools, recovery, authenticated device sync and PDF export. Ship selection-based OpenAI BYOK on both clients, including editable formulas, anchored explanations and reversible insertion. Verify privacy and credential handling before distribution. Repeat the Phase 0 checks with real notebook workflows and the large PDF fixture.
 
 ### Phase 2 — AI-native note-taking
-- Semantic Ink Engine and selective recognition; Circle to Ask AI.
-- Agent API, annotation/highlight layer, chart/formula rendering, review mode and source-aware context.
+- Semantic Ink Engine, selective recognition, full-text search and optional natural circle gestures.
+- Expand the existing Agent API with highlights, charts, review mode and broader source-aware context.
 - Accept/reject history; safe additive AI edits and opt-in proactive Copilot.
 - Expand support for advanced math, diagrams, multilingual notes, and handwriting correction workflows based on evaluation.
 
@@ -623,6 +672,7 @@ Only after these are demonstrated should large UI work and the remaining feature
 | Large blobs missing or partially downloaded | Asset manifests, hash checks, pending states, local cache and retry |
 | Exam cleanup damages printed content | Before/after checks, masks and manual restoration, preserve original, verify high-risk regions |
 | AI wrong answers or misleading edits | Clear attribution, review workflow, source references, no autonomous destructive defaults |
+| Personal OpenAI key exposure or unintended spend | Verify credential isolation, inspect outgoing requests with test data, check redaction and removal, require explicit sends and retries |
 | Proprietary SDK licenses or paid AI cost | Evaluate licenses/pricing; isolate providers with replaceable interfaces, rate limits |
 | Private classroom/meeting information | Permission and consent controls, minimal scoped uploads, access controls, delete/export and retention policies |
 | Multi-platform complexity | Share core modules, separate UI targets, native CI, phased milestones |
@@ -638,7 +688,7 @@ Only after these are demonstrated should large UI work and the remaining feature
 - AI-native structured document model with visual, structural and semantic layers and portable Markdown/JSON views.
 - Local-first incremental synchronization, based on CRDT; Automerge Swift is the first candidate.
 - Agent tools operate on structured document objects and use non-destructive, validated edits.
-- Ask AI on lasso selection, AI highlights/annotations, audio transcription/summaries, exam scan/reset, and smooth typing/handwriting sync.
+- Phase 1 includes OpenAI BYOK, selection-based Ask AI, anchored explanations and editable formulas alongside handwriting and typing sync. Section 2.0 governs release scope.
 - Preserve original content and editable provenance; expand into study and external-agent functionality later.
 
 ### Validate before locking the architecture
@@ -647,7 +697,7 @@ Only after these are demonstrated should large UI work and the remaining feature
 - Final stroke payload encoding, stable IDs, partial erasure semantics, page-level CRDT design and history retention.
 - TextKit/CRDT rich text integration and canvas-to-flow layout design.
 - On-device recognition performance, multilingual/mathematical coverage and when to invoke optional third-party services.
-- AI models, cloud/on-device split, costs, and privacy choices.
+- OpenAI model choice, device-local BYOK credential design and distribution review, cost controls and privacy choices. OpenAI support and user-provided keys are MVP requirements.
 - Authentication, sync transport/storage implementation and production hosting.
 - Product branding/trademark/domain and native bundle identifiers.
 - Commercial SDK license terms and source availability for handwriting-removal models.
@@ -658,7 +708,7 @@ Only after these are demonstrated should large UI work and the remaining feature
 2. Begin with Phase 0, not branding, a complete UI, a multi-service backend or advanced AI features.
 3. Inspect the actual repository, installed Xcode/SDKs, dependencies and platform targets before making changes; do not assume every referenced new API is available.
 4. Propose a short implementation plan and record important architectural decisions in `docs/`.
-5. Build the minimum end-to-end vertical slice on both native clients with a shared schema, reliable local persistence and a simple sync transport.
+5. Follow the Phase 0 checks in Section 10. Record blocked checks explicitly. Never request a real credential in repository files, chat or test fixtures.
 6. Use synthetic fixtures, explicit test cases and measurable acceptance criteria. AI suggestions must be attributable, validated and reversible.
 7. Treat model choice, deployment, schema/engine internals and compatibility constraints as decisions to validate rather than invented completed features.
 8. Keep scope small and report blockers, failing tests and actual device benchmark results transparently.
