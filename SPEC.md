@@ -48,6 +48,8 @@ A student should be able to write a formula on an iPad, see the ink appear on a 
 
 The first release serves one person studying a technical subject across an iPad and a Mac. The core workflow is **write, sync, ask, and insert**. Write a derivation on iPad, add typed context on Mac, select a step, ask OpenAI for an explanation and keep an editable answer beside the original work.
 
+English is the primary interface language for both clients, including menus, accessibility labels, status messages and errors. Preserve user-authored text and handwriting in their original languages.
+
 This section defines the Phase 1 release boundary. Section 10 defines the smaller Phase 0 experiment. The remaining product sections describe the longer-term design where they extend beyond this table.
 
 | Area | Required for Phase 1 MVP | Deferred beyond MVP |

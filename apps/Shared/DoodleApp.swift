@@ -1,0 +1,329 @@
+import DoodleKit
+import PencilKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+struct DoodleApp: App {
+    var body: some Scene {
+        #if os(macOS)
+        Window("Doodle", id: "page") {
+            Notebook().frame(minWidth: 650, minHeight: 500)
+        }
+        .defaultSize(width: 960, height: 860)
+        .windowStyle(.hiddenTitleBar)
+        #else
+        WindowGroup { Notebook() }
+        #endif
+    }
+}
+
+enum Tool: String, CaseIterable {
+    case pen = "Pen", lasso = "Lasso", erase = "Stroke Eraser"
+    var icon: String {
+        switch self {
+        case .pen: "pencil.tip"
+        case .lasso: "lasso"
+        case .erase: "eraser"
+        }
+    }
+}
+
+@MainActor @Observable
+final class Editor {
+    private(set) var page = Page()
+    private(set) var ready = false
+    private(set) var saving = false
+    private(set) var failure: String?
+    var tool = Tool.pen
+    var selected = Set<UUID>()
+    var zoom = 1.0
+    var showIDs = false
+    var strokeCountLabel: String {
+        if !selected.isEmpty { return "\(selected.count) selected" }
+        let count = page.drawing.strokes.count
+        return count == 1 ? "1 stroke" : "\(count) strokes"
+    }
+
+    var selectionDetail: String {
+        guard !selected.isEmpty else { return "" }
+        let strokes = page.selection(selected)
+        return selected.map(\.uuidString).sorted().joined(separator: ",") + " @ " + String(Int(strokes.bounds.midX))
+    }
+
+    private var store: PageStore?
+    private var dirty = false
+    private var past = [PKDrawing]()
+    private var future = [PKDrawing]()
+    var canUndo: Bool { !past.isEmpty }
+    var canRedo: Bool { !future.isEmpty }
+
+    func open() async {
+        guard !ready else { return }
+        failure = nil
+        do {
+            let directory = URL.applicationSupportDirectory.appending(path: "Doodle")
+            var url = directory.appending(path: "page.sqlite")
+            #if DEBUG
+            if let key = ProcessInfo.processInfo.environment["DOODLE_TEST_PAGE"], let id = UUID(uuidString: key) {
+                url = directory.appending(path: "test-\(id).sqlite")
+            }
+            #endif
+            let db = try await Task.detached { try PageStore(url: url) }.value
+            page = await db.load()
+            store = db
+            ready = true
+        } catch { failure = error.localizedDescription }
+    }
+
+    func setText(_ text: String) {
+        guard page.text != text else { return }
+        page.text = text
+        save()
+    }
+
+    func changeInk(_ next: PKDrawing) {
+        guard next != page.drawing else { return }
+        past.append(page.drawing)
+        if past.count > 60 { past.removeFirst() }
+        future.removeAll()
+        replaceInk(next)
+    }
+
+    func undo() {
+        guard let previous = past.popLast() else { return }
+        future.append(page.drawing)
+        replaceInk(previous)
+    }
+
+    func redo() {
+        guard let next = future.popLast() else { return }
+        past.append(page.drawing)
+        replaceInk(next)
+    }
+
+    private func replaceInk(_ next: PKDrawing) {
+        page.drawing = next
+        selected.formIntersection(next.strokes.map(\.id))
+        save()
+    }
+
+    // One in-flight writer. While it is saving, coalesce changes into the
+    // next page projection. Never publish "saved" for an older revision.
+    func save() {
+        dirty = true
+        guard !saving, let store else { return }
+        failure = nil
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                while dirty {
+                    dirty = false
+                    let snapshot = page
+                    let revision = try await store.commit(snapshot)
+                    page.revision = revision
+                }
+            } catch {
+                dirty = true
+                failure = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct InkFile: FileDocument {
+    static let readableContentTypes: [UTType] = [.data]
+    var data: Data
+    init(_ drawing: PKDrawing) { data = drawing.dataRepresentation() }
+    init(configuration: ReadConfiguration) throws {
+        guard let bytes = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        data = bytes
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+private let accent = Color(red: 0.04, green: 0.43, blue: 0.36)
+private let workspace = Color(red: 0.933, green: 0.946, blue: 0.94)
+
+struct Notebook: View {
+    @State private var editor = Editor()
+    @State private var exporting = false
+    @State private var importing = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if editor.ready {
+                header
+                Divider()
+                #if os(iOS)
+                PadViewport(editor: editor)
+                #else
+                ScrollView([.vertical, .horizontal]) {
+                    Sheet(editor: editor)
+                        .scaleEffect(editor.zoom, anchor: .topLeading)
+                        .frame(width: Page.size.width * editor.zoom, height: Page.size.height * editor.zoom)
+                        .padding(26)
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                }
+                .defaultScrollAnchor(.top, for: .alignment)
+                #endif
+                Divider()
+                footer
+            } else if let failure = editor.failure {
+                ContentUnavailableView {
+                    Label("Couldn’t Open Note", systemImage: "exclamationmark.triangle")
+                } description: { Text(failure) } actions: {
+                    Button("Try Again") { Task { await editor.open() } }
+                }
+            } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+        }
+        .background(workspace)
+        .preferredColorScheme(.light)
+        .tint(accent)
+        .task { await editor.open() }
+        .fileExporter(isPresented: $exporting, document: exporting ? InkFile(editor.page.drawing) : nil,
+                      contentType: .data, defaultFilename: "Doodle.drawing") { result in
+            if case let .failure(e) = result { error = e.localizedDescription }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
+            do {
+                let url = try result.get()
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                let drawing = try PKDrawing(data: Data(contentsOf: url))
+                editor.changeInk(editor.page.drawing.appending(drawing))
+            } catch let e { error = e.localizedDescription }
+        }
+        .alert("Couldn’t Process Ink", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") { error = nil }
+        } message: { Text(error ?? "") }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "scribble.variable").font(.title2.bold()).foregroundStyle(accent)
+            ViewThatFits {
+                Text("Doodle").font(.system(size: 22, weight: .bold, design: .rounded))
+                EmptyView()
+            }
+            Spacer()
+            #if os(iOS)
+            ForEach(Tool.allCases, id: \.self) { tool in
+                Button { editor.selected.removeAll(); editor.tool = tool } label: {
+                    Image(systemName: tool.icon)
+                        .font(.system(size: 19, weight: .medium))
+                        .frame(width: 44, height: 40)
+                        .background(editor.tool == tool ? accent : .clear, in: Capsule())
+                        .foregroundStyle(editor.tool == tool ? .white : .primary)
+                }.accessibilityLabel(tool.rawValue).accessibilityIdentifier(tool.icon)
+            }
+            Divider().frame(height: 22)
+            #endif
+            Button("Undo Ink", systemImage: "arrow.uturn.backward", action: editor.undo)
+                .disabled(!editor.canUndo).accessibilityIdentifier("undoInk")
+            Button("Redo Ink", systemImage: "arrow.uturn.forward", action: editor.redo)
+                .disabled(!editor.canRedo).accessibilityIdentifier("redoInk")
+            Spacer()
+            Menu {
+                Button("Insert Sample Drawing", systemImage: "function") {
+                    editor.changeInk(editor.page.drawing.appending(SampleInk.parabola()))
+                }
+                Button("Import Ink", systemImage: "square.and.arrow.down") { importing = true }
+                Button("Export Ink", systemImage: "square.and.arrow.up") { exporting = true }
+                    .disabled(editor.page.drawing.strokes.isEmpty)
+                Button("Show Stroke IDs", systemImage: "list.number") { editor.showIDs = true }
+            } label: { Image(systemName: "ellipsis.circle").font(.title2) }
+            .accessibilityLabel("Page Options")
+            .accessibilityIdentifier("options")
+            .fixedSize()
+        }
+        .buttonStyle(.plain).labelStyle(.iconOnly)
+        .padding(.horizontal, 20).frame(height: 60).background(.white)
+        .sheet(isPresented: $editor.showIDs) {
+            VStack(spacing: 14) {
+                Text("Stroke IDs · Revision \(editor.page.revision)").font(.headline)
+                List(editor.page.drawing.strokes) { stroke in
+                    HStack {
+                        Image(systemName: editor.selected.contains(stroke.id) ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(accent)
+                        Text(stroke.id.uuidString).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                }
+                Button("Done") { editor.showIDs = false }
+            }.padding().frame(minWidth: 380, minHeight: 360)
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            if let message = editor.failure {
+                Text(message).foregroundStyle(.red).lineLimit(2)
+                Button("Try Again", action: editor.save)
+            } else {
+                Label(editor.saving ? "Saving…" : "Saved locally",
+                      systemImage: editor.saving ? "clock" : "checkmark.circle.fill")
+                    .foregroundStyle(accent).accessibilityIdentifier("saveState")
+            }
+            Spacer()
+            Text(editor.strokeCountLabel)
+                .accessibilityIdentifier("inkCount")
+                .accessibilityValue(editor.selectionDetail)
+            Divider().frame(height: 14)
+            Button("Zoom Out", systemImage: "minus") { editor.zoom = max(0.4, editor.zoom / 1.2) }
+                .labelStyle(.iconOnly)
+            Button("\(Int((editor.zoom * 100).rounded()))%") { editor.zoom = 1 }
+                .frame(width: 44)
+            Button("Zoom In", systemImage: "plus") { editor.zoom = min(3, editor.zoom * 1.2) }
+                .labelStyle(.iconOnly)
+        }
+        .buttonStyle(.plain).font(.callout.monospacedDigit())
+        .padding(.horizontal, 20).frame(height: 42).background(.white)
+    }
+}
+
+struct Sheet: View {
+    let editor: Editor
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: Binding(get: { editor.page.text }, set: editor.setText))
+                    .scrollContentBackground(.hidden)
+                    .font(.system(size: 21))
+                    .accessibilityLabel("Note text")
+                if editor.page.text.isEmpty {
+                    Text("Type your notes here…").foregroundStyle(.tertiary)
+                        .font(.system(size: 21)).padding(5).allowsHitTesting(false)
+                }
+            }
+            .padding(.horizontal, 34).padding(.vertical, 18).frame(height: Page.textHeight)
+            ZStack(alignment: .topLeading) {
+                Canvas { context, size in
+                    var dots = Path()
+                    for x in stride(from: 24.0, to: size.width, by: 24) {
+                        for y in stride(from: 24.0, to: size.height, by: 24) {
+                            dots.addEllipse(in: CGRect(x: x - 1, y: y - 1, width: 2, height: 2))
+                        }
+                    }
+                    context.fill(dots, with: .color(.gray.opacity(0.26)))
+                }
+                #if os(iOS)
+                if editor.tool == .lasso {
+                    SelectionSurface(editor: editor)
+                } else {
+                    InkCanvas(editor: editor)
+                }
+                #else
+                InkPreview(drawing: editor.page.drawing)
+                #endif
+            }
+            .overlay(alignment: .top) { Divider() }.clipped()
+        }
+        .frame(width: Page.size.width, height: Page.size.height)
+        .background(.white)
+        .shadow(color: .black.opacity(0.09), radius: 8, y: 3)
+    }
+}
