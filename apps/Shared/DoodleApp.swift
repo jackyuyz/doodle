@@ -282,6 +282,8 @@ private let workspace = Color(red: 0.933, green: 0.946, blue: 0.94)
 struct Notebook: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var editor = Editor()
+    @State private var aiSettings = false
+    @State private var snapshot: InkSnapshot?
     @State private var exporting = false
     @State private var importing = false
     @State private var error: String?
@@ -320,6 +322,8 @@ struct Notebook: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && editor.ready && editor.shared { editor.startSync() }
         }
+        .sheet(isPresented: $aiSettings) { AISettings() }
+        .sheet(item: $snapshot) { AskAI(snapshot: $0, editor: editor) }
         .sheet(isPresented: $editor.showSync) { SyncPanel(editor: editor) }
         .alert("Ink Has Changed", isPresented: $editor.blockedUndo) {
             Button("OK") {}
@@ -360,14 +364,34 @@ struct Notebook: View {
                         .foregroundStyle(editor.tool == tool ? .white : .primary)
                 }.accessibilityLabel(tool.rawValue).accessibilityIdentifier(tool.icon)
             }
-            Divider().frame(height: 22)
+            #else
+            Button("Lasso", systemImage: "lasso") {
+                editor.selected.removeAll()
+                editor.tool = editor.tool == .lasso ? .pen : .lasso
+            }
+            .font(.title3).foregroundStyle(editor.tool == .lasso ? accent : Color.primary)
+            .accessibilityIdentifier("lasso").help("Drag around ink or click a stroke")
             #endif
+            Divider().frame(height: 22)
             Button("Undo Ink", systemImage: "arrow.uturn.backward", action: editor.undo)
                 .disabled(!editor.canUndo).accessibilityIdentifier("undoInk")
             Button("Redo Ink", systemImage: "arrow.uturn.forward", action: editor.redo)
                 .disabled(!editor.canRedo).accessibilityIdentifier("redoInk")
             Spacer()
+            if !editor.selected.isEmpty {
+                Button {
+                    do { snapshot = try InkSnapshot(page: editor.page, selected: editor.selected) }
+                    catch { self.error = error.localizedDescription }
+                } label: {
+                    Label("Ask AI", systemImage: "sparkles").labelStyle(.titleAndIcon)
+                        .font(.callout.weight(.semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 12).frame(height: 36).background(accent, in: Capsule())
+                }
+                .accessibilityIdentifier("askAI")
+            }
             Menu {
+                Button("Settings…", systemImage: "gearshape") { aiSettings = true }
+                    .keyboardShortcut(",", modifiers: .command)
                 Button("Page Sync", systemImage: "arrow.triangle.2.circlepath") { editor.showSync = true }
                 Button("Insert Sample Drawing", systemImage: "function") {
                     editor.changeInk(editor.page.drawing.appending(SampleInk.parabola()))
@@ -465,6 +489,7 @@ struct Sheet: View {
                 }
                 #else
                 InkPreview(drawing: editor.page.drawing)
+                if editor.tool == .lasso { MacLasso(editor: editor) }
                 #endif
             }
             .overlay(alignment: .top) { Divider() }.clipped()

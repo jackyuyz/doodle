@@ -1,4 +1,6 @@
 import AppKit
+import Security
+import WebKit
 import DoodleKit
 import PencilKit
 import XCTest
@@ -8,6 +10,43 @@ import Testing
 // Run in the app host. PencilKit needs a bundle identifier when it imports
 // strokes created by a different replica.
 final class HostTests: XCTestCase {
+    @MainActor func testOfflineAnswerLayout() async throws {
+        let source = #"""
+        ## Difference of squares
+        Use **distribution** on \((x+y)(x-y)\).
+        \[
+        x(x-y)+y(x-y)=x^2-xy+xy-y^2
+        \]
+        1. Cancel like terms.
+        2. The result is $x^2-y^2$.
+
+        $$\frac{a}{\sqrt{b}}$$
+        <script>window.injected = true</script>
+        ![remote](https://example.invalid/image)
+        """#
+        var failed = false
+        let view = AnswerBrowser(source: source, fontSize: 17) { failed = true }
+        view.frame = NSRect(x: 0, y: 0, width: 370, height: 450)
+        for _ in 0..<200 {
+            if view.rendered || failed { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertFalse(failed)
+        XCTAssertTrue(view.rendered)
+        let valid = try await view.callAsyncJavaScript("""
+            await document.fonts.ready
+            const answer = document.querySelector('#answer')
+            return !!answer && answer.querySelectorAll('h2, strong, li').length === 4
+                && answer.querySelectorAll('.katex').length === 4
+                && answer.querySelectorAll('.formula').length === 2
+                && !!answer.querySelector('msup') && !!answer.querySelector('mfrac')
+                && !!answer.querySelector('msqrt') && !answer.querySelector('script, img, a')
+                && !window.injected && document.fonts.check('17px KaTeX_Main')
+                && document.documentElement.scrollWidth <= window.innerWidth
+        """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(valid as? Bool, true)
+    }
+
     @MainActor func testSimulatorPageRendersAndRemainsEditable() async throws {
         let source = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "SimulatorPage", withExtension: "sqlite"))
         let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).sqlite")
@@ -194,4 +233,214 @@ private func database() -> URL {
     let final = await b.load()
     #expect(final.text == "x")
     #expect(final.drawing.strokes.map(\.id) == original.strokes.map(\.id))
+}
+
+// Isolate every credential test from the real account and the network.
+private func simulatedResponse(_ text: String) throws -> Data {
+    try JSONSerialization.data(withJSONObject: [
+        "status": "completed", "output": [
+            ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]] as [String: Any]
+        ]
+    ] as [String: Any])
+}
+
+private actor Calls {
+    var count = 0
+    func record() { count += 1 }
+}
+
+@Test @MainActor func selectedInkOnly() throws {
+    let ink = SampleInk.parabola()
+    var page = Page(drawing: ink, text: "Private unselected note")
+    // The x-axis and y-axis run inside the parabola's bounding box.
+    let curve = try #require(ink.strokes.last)
+    let snap = try InkSnapshot(page: page, selected: [curve.id])
+    #expect(snap.drawing.strokes.map(\.id) == [curve.id])
+    #expect(snap.preview.width > 300 && snap.preview.height > 200)
+    #expect(snap.bounds.width < Page.size.width)
+    var isolated = Page(drawing: PKDrawing(strokes: [curve]))
+    let reference = try InkSnapshot(page: isolated, selected: [curve.id])
+    #expect(snap.png == reference.png)
+    let bitmap = NSBitmapImageRep(cgImage: snap.preview)
+    let center = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2))
+    #expect(center.redComponent > 0.95 && center.greenComponent > 0.95 && center.blueComponent > 0.95)
+    let hasInk = (0..<bitmap.pixelsHigh).contains { y in
+        (bitmap.colorAt(x: bitmap.pixelsWide / 2, y: y)?.redComponent ?? 1) < 0.8
+    }
+    #expect(hasInk)
+    page.text += " updated"
+    #expect(snap.matches(page))
+    page.drawing = page.moving([curve.id], by: CGSize(width: 20, height: 10))
+    #expect(!snap.matches(page))
+    isolated.drawing = PKDrawing()
+    #expect(throws: AIError.crop) { try InkSnapshot(page: isolated, selected: []) }
+}
+
+@Test @MainActor func privateKeyAndRequestBoundary() async throws {
+    let vault = DeviceKey(account: UUID().uuidString)
+    let first = UUID().uuidString
+    let replacement = UUID().uuidString
+    let localText = "Private " + UUID().uuidString
+    let calls = Calls()
+    let url = database()
+    let store = try PageStore(url: url, room: UUID())
+    var page = await store.load()
+    page.drawing = SampleInk.parabola()
+    page.text = localText
+    page.revision = try await store.commit(page)
+    let stroke = try #require(page.drawing.strokes.last)
+    let snap = try InkSnapshot(page: page, selected: [stroke.id])
+    let png = snap.png
+    let question = "Why is this a parabola?"
+    let client = OpenAI(vault: vault) { request in
+        await calls.record()
+        #expect(request.url?.absoluteString == "https://api.openai.com/v1/responses")
+        #expect(request.httpMethod == "POST")
+        let data = try #require(request.httpBody)
+        let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let input = try #require(body["input"] as? [[String: Any]])
+        #expect(input.count == 1)
+        let content = try #require(input.first?["content"] as? [[String: String]])
+        #expect(body["store"] as? Bool == false)
+        for secret in [first, replacement, localText, snap.pageID.uuidString, stroke.id.uuidString] {
+            let leaked = data.range(of: Data(secret.utf8)) != nil
+            #expect(!leaked)
+        }
+        let auth = request.value(forHTTPHeaderField: "Authorization")
+        if content.count == 1 {
+            let valid = auth == "Bearer " + first
+            #expect(valid)
+            #expect(content[0]["text"] == OpenAI.testPrompt)
+            #expect(body["instructions"] == nil)
+            return (try simulatedResponse("OK"), 200)
+        }
+        let valid = auth == "Bearer " + replacement
+        #expect(valid)
+        try #require(content.count == 2)
+        #expect(content[0]["text"] == question)
+        let exact = content[1]["image_url"] == "data:image/png;base64," + png.base64EncodedString()
+        #expect(exact)
+        let text = body["text"] as? [String: Any]
+        let format = text?["format"] as? [String: Any]
+        #expect(format?["strict"] as? Bool == true)
+        return (try simulatedResponse(#"{"explanation":"A quadratic graph."}"#), 200)
+    }
+    let empty = try await vault.list()
+    #expect(empty.entries.isEmpty)
+    await #expect(throws: AIError.missingKey) { try await client.testConnection(using: empty) }
+    #expect(await calls.count == 0)
+    let saved = try await vault.change(.add(name: "Personal", secret: first, remember: true), from: empty)
+    try await client.testConnection(using: saved)
+    let replaced = try await vault.change(.replace(replacement), from: saved)
+    await #expect(throws: AIError.selectionChanged) { try await client.testConnection(using: saved) }
+    await #expect(throws: AIError.invalidInput) { try await client.explain(png: png, question: replacement, using: replaced) }
+    let answer = try await client.explain(png: png, question: question, using: replaced)
+    #expect(answer == "A quadratic graph.")
+    let bad = OpenAI(vault: vault) { _ in
+        (Data("{\"error\":{\"message\":\"\(replacement)\"}}".utf8), 401)
+    }
+    do {
+        try await bad.testConnection(using: replaced)
+        Issue.record("Expected authentication failure")
+    } catch {
+        #expect(error as? AIError == .invalidKey)
+        let disclosed = error.localizedDescription.contains(replacement)
+        #expect(!disclosed)
+    }
+    for (code, expected) in [(URLError.Code.timedOut, AIError.timeout), (.notConnectedToInternet, .offline)] {
+        let offline = OpenAI(vault: vault) { _ in
+            await calls.record()
+            throw URLError(code)
+        }
+        await #expect(throws: expected) { try await offline.explain(png: png, question: question, using: replaced) }
+    }
+    let removed = try await vault.change(.remove, from: replaced)
+    #expect(removed.entries.isEmpty)
+    await #expect(throws: AIError.missingKey) { try await client.explain(png: png, question: question, using: removed) }
+    #expect(await calls.count == 4)
+    let restored = await store.load()
+    #expect(restored.text == localText && restored.revision == page.revision)
+    let pending = try await store.pending()
+    #expect(pending.count == 1)
+    let files = try [Data(contentsOf: url), InkFile(restored.drawing).data] + pending.map(\.payload)
+    for data in files {
+        for secret in [first, replacement, question, answer] {
+            let leaked = data.range(of: Data(secret.utf8)) != nil
+            #expect(!leaked)
+        }
+    }
+}
+
+@Test func providerFailureRecovery() throws {
+    for (status, expected) in [(401, AIError.invalidKey), (403, .access), (404, .access),
+                               (429, .rateLimit), (503, .unavailable), (302, .unavailable), (200, .malformed)] {
+        #expect(throws: expected) { try OpenAI.parse(Data(), status: status, structured: true) }
+    }
+    let quota = Data(#"{"error":{"code":"insufficient_quota"}}"#.utf8)
+    #expect(throws: AIError.quota) { try OpenAI.parse(quota, status: 429, structured: true) }
+    for text in ["plain", "{}", #"{"explanation":" "}"#, #"{"explanation":"ok","action":"erase"}"#] {
+        let data = try simulatedResponse(text)
+        #expect(throws: AIError.malformed) { try OpenAI.parse(data, status: 200, structured: true) }
+    }
+}
+
+@Test func keychainRecoveryMessages() {
+    let mismatch = AIError.keychain(errSecCSStaticCodeChanged).localizedDescription
+    #expect(mismatch.contains("Quit Doodle"))
+    #expect(mismatch.contains("-67034"))
+    #expect(!mismatch.contains("Unlock"))
+    #expect(AIError.keychain(errSecAuthFailed).localizedDescription.contains("permission"))
+    #expect(AIError.keychain(errSecMissingEntitlement).localizedDescription.contains("signed"))
+    #expect(AIError.keychain(errSecInteractionNotAllowed).localizedDescription.contains("Unlock"))
+    #expect(AIError.keychain(errSecUserCanceled).localizedDescription.contains("cancelled"))
+}
+
+@Test func localKeySelectionAndLifetime() async throws {
+    let account = UUID().uuidString
+    let storage = OpenAIKeychain(service: "com.doodlenotes.openai.test." + account)
+    let preference = storage.service + ".activeID"
+    defer { UserDefaults.standard.removeObject(forKey: preference) }
+    let original = UUID().uuidString
+    let work = UUID().uuidString
+    let temporary = UUID().uuidString
+    let legacy = KeyList.Entry(id: "OpenAI", name: "Default", remembered: true)
+    try storage.add(legacy, value: original)
+    let vault = DeviceKey(account: account)
+    let initial = try await vault.list()
+    #expect(initial.active == legacy)
+    let both = try await vault.change(.add(name: "Work", secret: work, remember: true), from: initial)
+    let workEntry = try #require(both.active)
+    #expect(workEntry.name == "Work")
+    #expect(try await DeviceKey(account: account).list().active == workEntry)
+    await #expect(throws: AIError.invalidLabel) {
+        try await vault.change(.add(name: " work ", secret: temporary, remember: false), from: both)
+    }
+    let selected = try await vault.change(.activate(legacy.id), from: both)
+    let client = OpenAI(vault: vault) { request in
+        let correct = request.value(forHTTPHeaderField: "Authorization") == "Bearer " + original
+        #expect(correct)
+        return (try simulatedResponse("OK"), 200)
+    }
+    try await client.testConnection(using: selected)
+    let session = try await vault.change(.add(name: "Travel", secret: temporary, remember: false), from: selected)
+    #expect(session.active?.remembered == false)
+    #expect(try await vault.read(for: session) == temporary)
+    #expect(UserDefaults.standard.string(forKey: preference) == "")
+    let restarted = try await DeviceKey(account: account).list()
+    #expect(restarted.active == nil)
+    #expect(restarted.entries == [legacy, workEntry])
+    let again = try await vault.change(.activate(workEntry.id), from: session)
+    let off = try await vault.change(.remember(false), from: again)
+    #expect(try storage.entries() == [legacy])
+    #expect(try await vault.read(for: off) == work)
+    #expect(try await DeviceKey(account: account).list().active == nil)
+    let on = try await vault.change(.remember(true), from: off)
+    #expect(try await DeviceKey(account: account).list().active == workEntry)
+    #expect(try storage.read(workEntry.id) == work)
+    let removed = try await vault.change(.remove, from: on)
+    #expect(removed.active == nil)
+    #expect(try await DeviceKey(account: account).list().active == nil)
+    let last = try await vault.change(.activate(legacy.id), from: removed)
+    _ = try await vault.change(.remove, from: last)
+    #expect(try storage.entries().isEmpty)
 }

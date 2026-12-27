@@ -1,0 +1,12 @@
+{
+  "name": "doodle-answer-assets",
+  "private": true,
+  "scripts": {
+    "build": "node bundle.mjs",
+    "test": "node --test answer.test.mjs"
+  },
+  "devDependencies": {
+    "katex": "0.19.4",
+    "markdown-it": "15.2.2"
+  }
+}

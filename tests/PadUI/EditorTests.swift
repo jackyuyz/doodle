@@ -1,6 +1,135 @@
 import XCTest
 
 @MainActor final class EditorTests: XCTestCase {
+    func testAnswerLayout() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DOODLE_TEST_PAGE"] = UUID().uuidString
+        app.launchEnvironment["DOODLE_TEST_ANSWER"] = #"""
+        ## Difference of squares
+
+        I read \((x+y)(x-y)\). Multiply each term of the first bracket by the second bracket.
+
+        **1. Distribute**
+        \[
+        (x+y)(x-y)=x(x-y)+y(x-y)
+        \]
+        **2. Expand and simplify**
+        \[
+        x^2-xy+xy-y^2=x^2-y^2
+        \]
+        The terms \(-xy\) and \(+xy\) cancel.
+        """#
+        app.launch()
+        XCTAssertTrue(app.buttons["options"].waitForExistence(timeout: 10))
+        app.buttons["options"].tap()
+        app.buttons["Insert Sample Drawing"].tap()
+        app.buttons["lasso"].tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.38)).tap()
+        app.buttons["askAI"].tap()
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Difference of squares"].waitForExistence(timeout: 8))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Typeset answer"
+        shot.lifetime = .keepAlways
+        add(shot)
+        app.buttons["showOriginal"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["Original handwriting"].waitForExistence(timeout: 3))
+        app.buttons["Edit Question"].tap()
+        XCTAssertTrue(app.buttons["Send to OpenAI"].waitForExistence(timeout: 4))
+        app.buttons["askDone"].tap()
+        XCTAssertTrue(app.staticTexts["inkCount"].wait(for: \.label, toEqual: "1 selected", timeout: 4))
+    }
+
+    func testDeviceKeyControls() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DOODLE_TEST_PAGE"] = UUID().uuidString
+        func settings() {
+            app.launch()
+            XCTAssertTrue(app.buttons["options"].waitForExistence(timeout: 10))
+            app.buttons["options"].tap()
+            app.buttons["Settings…"].tap()
+            XCTAssertTrue(app.secureTextFields["apiKey"].waitForExistence(timeout: 4))
+        }
+        settings()
+        let test = app.buttons["Test Connection"]
+        let key = app.secureTextFields["apiKey"]
+        XCTAssertFalse(test.isEnabled)
+        key.tap()
+        key.typeText("test-one")
+        app.buttons["Save Key"].tap()
+        XCTAssertTrue(test.wait(for: \.isEnabled, toEqual: true, timeout: 4))
+        app.terminate()
+        settings()
+        XCTAssertTrue(test.wait(for: \.isEnabled, toEqual: true, timeout: 4))
+        key.tap()
+        key.typeText("test-two")
+        XCTAssertFalse(test.isEnabled)
+        app.buttons["Replace Key"].tap()
+        XCTAssertTrue(test.wait(for: \.isEnabled, toEqual: true, timeout: 4))
+        app.buttons["Remove Key"].tap()
+        app.alerts.buttons["Remove"].tap()
+        XCTAssertTrue(app.buttons["Save Key"].waitForExistence(timeout: 4))
+        XCTAssertFalse(test.isEnabled)
+        app.buttons["settingsDone"].tap()
+        XCTAssertTrue(app.staticTexts["inkCount"].waitForExistence(timeout: 3))
+    }
+
+    func testMultipleKeysAndSessionExpiry() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DOODLE_TEST_PAGE"] = UUID().uuidString
+        let active = app.buttons["activeKey"].firstMatch
+        let remember = app.switches["rememberKey"].firstMatch
+        let test = app.buttons["Test Connection"]
+        func settings() {
+            app.launch()
+            XCTAssertTrue(app.buttons["options"].waitForExistence(timeout: 10))
+            app.buttons["options"].tap()
+            app.buttons["Settings…"].tap()
+            XCTAssertTrue(test.waitForExistence(timeout: 5))
+        }
+        func enter(_ name: String) {
+            let field = app.textFields["keyName"]
+            field.tap()
+            field.typeText(name)
+            let key = app.secureTextFields["apiKey"]
+            key.tap()
+            key.typeText("test-" + name)
+        }
+        func toggle() {
+            remember.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        }
+        settings()
+        XCTAssertEqual(remember.value as? String, "1")
+        enter("Home")
+        app.buttons["Save Key"].tap()
+        XCTAssertTrue(active.waitForExistence(timeout: 4))
+        app.buttons["addKey"].tap()
+        XCTAssertEqual(remember.value as? String, "1")
+        toggle()
+        enter("Work")
+        app.buttons["Use for Session"].tap()
+        XCTAssertTrue(active.wait(for: \.label, toEqual: "Work", timeout: 4))
+        active.tap()
+        app.buttons["Home"].tap()
+        XCTAssertTrue(active.wait(for: \.label, toEqual: "Home", timeout: 4))
+        toggle()
+        app.alerts.buttons["Use for Session"].tap()
+        XCTAssertTrue(test.wait(for: \.isEnabled, toEqual: true, timeout: 4))
+        app.buttons["settingsDone"].tap()
+        app.buttons["options"].tap()
+        app.buttons["Settings…"].tap()
+        XCTAssertTrue(active.waitForExistence(timeout: 4))
+        XCTAssertEqual(remember.value as? String, "0")
+        app.terminate()
+        settings()
+        XCTAssertTrue(app.buttons["Save Key"].waitForExistence(timeout: 4))
+        XCTAssertFalse(test.isEnabled)
+        XCTAssertFalse(active.exists)
+    }
+
     func testPencilKitRoundTrip() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -58,6 +187,22 @@ import XCTest
         app.buttons["lasso"].tap()
         // Select the isolated top of the parabola's vertical axis.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.38)).tap()
+        check("1 selected")
+        app.buttons["askAI"].tap()
+        XCTAssertTrue(app.staticTexts["Selected ink"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.images["inkPreview"].exists || app.descendants(matching: .any)["inkPreview"].exists)
+        XCTAssertTrue(app.buttons["Send to OpenAI"].exists)
+        XCTAssertFalse(app.buttons["Send to OpenAI"].isEnabled)
+        let preview = XCTAttachment(screenshot: app.screenshot())
+        preview.name = "Selected ink preview"
+        preview.lifetime = .keepAlways
+        add(preview)
+        app.buttons["Add OpenAI Key"].tap()
+        XCTAssertTrue(app.secureTextFields["apiKey"].waitForExistence(timeout: 4))
+        app.buttons["settingsDone"].tap()
+        XCTAssertTrue(app.secureTextFields["apiKey"].waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Send to OpenAI"].waitForExistence(timeout: 3))
+        app.buttons["askDone"].tap()
         check("1 selected")
         let before = count.value as? String
         XCTAssertNotNil(before)

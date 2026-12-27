@@ -20,7 +20,12 @@ targets:
   DoodlePad:
     platform: iOS
     type: application
-    sources: [apps/Shared, apps/iPad]
+    sources:
+      - apps/Shared
+      - apps/iPad
+      - path: apps/Answer
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: DoodleKit
     settings:
@@ -34,7 +39,12 @@ targets:
   DoodleMac:
     platform: macOS
     type: application
-    sources: [apps/Shared, apps/macOS]
+    sources:
+      - apps/Shared
+      - apps/macOS
+      - path: apps/Answer
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: DoodleKit
     settings:

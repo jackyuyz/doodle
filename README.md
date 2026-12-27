@@ -1,6 +1,6 @@
 # Doodle
 
-Native iPad and Mac notebook experiment. [M1](docs/M1.md) covers local editing. [M2](docs/M2.md) covers live sync and offline merging for P0-3 and P0-4 of the [specification](SPEC.md).
+Native iPad and Mac notebook experiment. [M1](docs/M1.md) covers local editing. [M2](docs/M2.md) covers live sync and offline merging for P0-3 and P0-4 of the [specification](SPEC.md). [M3](docs/M3.md) adds OpenAI key setup and selected-ink explanations for P0-5 and P0-6.
 
 Doodle uses English on both platforms. Notes can contain text in any language.
 
@@ -26,6 +26,28 @@ npm --prefix services/sync-server run lan
 5. A lost connection retries automatically. For a deliberate pause choose **Work Offline**, then **Resume Sync**. A pause survives relaunch. Restart the relay with the same command and directory. If the IP address changes, import the updated invitation on both devices.
 
 Use only synthetic notes for this Phase 0 experiment. See [M2](docs/M2.md) for limits, conflict cases and the physical-device checks.
+
+## Interactive Mac builds
+
+Use a separate build directory for the app that holds your local test key. Quit the interactive app before rebuilding it. With `DEVELOPMENT_TEAM` set to your local Apple Development team ID, run the following from the repository root.
+
+```sh
+sh tools/build-mac.sh
+open .build/MacRun/Build/Products/Debug/DoodleMac.app
+```
+
+Keep Xcode tests in their default DerivedData directory or a separate test directory. Replacing the bundle underneath a running process can cause Keychain error `-67034`. Quit with ⌘Q, reopen the signed app from the path above and try **Test Connection** again. A previously saved item may require a macOS access prompt. Check the requesting app and item before authorizing access. Leave the existing key in place during diagnosis.
+
+## Ask about handwriting
+
+1. In **Page Options (…) → Settings → OpenAI**, optionally name your key and enter it in the masked field. **Remember API key on this device** defaults to on. Choose **Save Key**, or turn remembering off and choose **Use for Session**. **Test Connection** sends a fixed prompt without notebook content. Each request may incur API charges.
+2. Choose **Lasso**. Draw a loop around a formula on iPad or drag around it on Mac. Tap or click for a single stroke. Choose **Ask AI** and inspect the image, question and tutor instructions. If the image includes unwanted strokes, close the preview and reselect.
+3. Choose **Send to OpenAI** to request an explanation. Markdown and formulas render locally. Expand the question row to compare the handwriting. **Edit Question** returns to the prompt. **Done** closes the answer without changing the page. Inserting an answer is planned for P0-7.
+4. **Add Key** creates another entry and activates it. Switch accounts under **Active key**. Check the key name in **Ask AI** before sending. **Replace Key** updates the selected entry. **Remove Key** removes it locally. Revoke it separately in OpenAI if needed.
+
+Configure iPad and Mac independently. An existing saved key appears as **Default**. Turning off remembering for a saved key removes its Keychain copy after confirmation. Keep a separate copy if needed. A session key lasts until Doodle quits or the OS ends its process. If it was active, choose another key before sending again. Both devices can edit and sync without a key.
+
+This is a private development experiment. It sends requests directly from the device to OpenAI. Use a restricted test key and synthetic notes. Review [credential risks and release limits](docs/M3.md) before testing. Never share a key through chat, source files or the notebook.
 
 ## Tests
 

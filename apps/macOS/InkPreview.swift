@@ -17,3 +17,40 @@ struct InkPreview: View {
             }
     }
 }
+
+struct MacLasso: View {
+    let editor: Editor
+    @State private var trace: [CGPoint] = []
+
+    var body: some View {
+        Canvas { context, _ in
+            let outline: Path
+            if trace.count > 1 {
+                outline = Path { path in path.addLines(trace); path.closeSubpath() }
+            } else if !editor.selected.isEmpty {
+                let bounds = editor.page.selection(editor.selected).bounds.insetBy(dx: -8, dy: -8)
+                outline = Path(roundedRect: bounds, cornerRadius: 8)
+            } else { return }
+            context.fill(outline, with: .color(.teal.opacity(0.08)))
+            context.stroke(outline, with: .color(.teal), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+        }
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0)
+            .onChanged { event in
+                if trace.isEmpty { trace.append(event.startLocation) }
+                trace.append(event.location)
+            }
+            .onEnded { event in
+                defer { trace.removeAll() }
+                let contour = CGMutablePath()
+                contour.addLines(between: trace)
+                contour.closeSubpath()
+                let box = contour.boundingBox
+                if max(box.width, box.height) < 5 {
+                    editor.selected = editor.page.stroke(at: event.location, radius: 9 / editor.zoom).map { [$0] } ?? []
+                } else {
+                    editor.selected = editor.page.enclosed(by: contour)
+                }
+            })
+    }
+}

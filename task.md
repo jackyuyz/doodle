@@ -22,3 +22,27 @@
 - Added the authenticated [LAN relay](services/sync-server/server.ts), [Swift transport](packages/DoodleKit/Sources/DoodleKit/Sync.swift), and durable [change and receipt journal](packages/DoodleKit/Sources/DoodleKit/PageStore.swift). Kept existing local pages separate.
 - Added English pairing, offline controls, conflict indicators and stroke-specific undo to the native apps. Updated [project.yml](project.yml), regenerated the Xcode project and documented setup in [README.md](README.md).
 - Relay checks, Swift integration, Mac host and iPad simulator suites passed. Installed and launched the signed development build on the physical iPad. [M2 verification](docs/M2.md) records the live pair, Mac offline relaunch and isolated outage tests. Simultaneous hardware disconnection, side-by-side zoom review and frame timing remain open.
+
+## 2026-12-27 · Feature · Add OpenAI key setup and selected handwriting explanations
+
+- Added [device credentials and the OpenAI adapter](apps/Shared/OpenAI.swift), [isolated ink rendering](apps/Shared/InkSnapshot.swift) and [settings and preview sheets](apps/Shared/AIViews.swift). Added Mac lasso selection, regenerated the Xcode project and updated [README.md](README.md).
+- Swift package integration, Mac host and iPad simulator suites passed. Installed and launched the signed M3 development build on the physical iPad. Verified the Mac preview without a key.
+- Recorded credential risks and test coverage in [docs/M3.md](docs/M3.md). Live P0-5 and P0-6 acceptance remains pending the tester’s own OpenAI key and confirmation of a real explanation.
+
+## 2026-12-27 · Feature · Typeset Markdown and equations in AI explanations
+
+- Recorded the tester’s successful live iPad explanation in [M3](docs/M3.md) and clarified per-device OpenAI setup in [README](README.md). No live Mac provider call was made.
+- Added the shared [answer view](apps/Shared/AnswerView.swift), collapsible ink review, offline [Markdown and KaTeX assets](apps/Answer/index.html) and [rebuild tooling](tools/answer/package.json). Updated [project.yml](project.yml) and regenerated the Xcode project.
+- Renderer, Swift package integration, Mac host and iPad simulator suites passed. Checked the simulator layout with a synthetic difference-of-squares answer, launched the updated Mac app and installed and launched the signed development build on the paired iPad.
+
+## 2026-12-27 · Fix · Keep Mac Keychain access stable across development builds
+
+- Added an isolated, development-signed [Mac build](tools/build-mac.sh) and [run instructions](README.md). Reopened the verified build and checked that it recognized the saved item and reconnected to sync.
+- Updated [DeviceKey](apps/Shared/OpenAI.swift) to check running code identity and retain numeric Keychain errors, and [AI settings](apps/Shared/AIViews.swift) to explain access failures without revealing credentials.
+- Mac host and iPad simulator suites passed. Reproduced the signature mismatch and verified relaunch recovery with a separate synthetic item. See [M3](docs/M3.md) for the incident and successful live Mac connection check observed in Settings.
+
+## 2026-12-27 · Feature · Select and remember multiple local OpenAI keys
+
+- Added per-key Keychain or session storage, explicit selection and compatibility with the existing key in [DeviceKey](apps/Shared/DeviceKey.swift). Updated [Settings and Ask AI](apps/Shared/AIViews.swift), [request routing](apps/Shared/OpenAI.swift) and the generated Xcode project.
+- Updated the MVP, Section 4.5 and P0-5 in [SPEC](SPEC.md), the [setup guide](README.md) and [M3 verification notes](docs/M3.md).
+- Mac host, iPad simulator and DoodleKit integration suites passed. Launched both signed development builds and checked Mac Settings. No new live OpenAI request was made. Multi-key interactions on iPad were tested in the simulator.
