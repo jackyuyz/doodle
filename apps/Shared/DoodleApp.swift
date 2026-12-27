@@ -5,15 +5,24 @@ import UniformTypeIdentifiers
 
 @main
 struct DoodleApp: App {
+    @ViewBuilder private var root: some View {
+        #if PHASE0_BENCH
+        if ProcessInfo.processInfo.environment["P0_RUN"] != nil { BenchmarkView() }
+        else { Notebook() }
+        #else
+        Notebook()
+        #endif
+    }
+
     var body: some Scene {
         #if os(macOS)
         Window("Doodle", id: "page") {
-            Notebook().frame(minWidth: 650, minHeight: 500)
+            root.frame(minWidth: 650, minHeight: 500)
         }
         .defaultSize(width: 960, height: 860)
         .windowStyle(.hiddenTitleBar)
         #else
-        WindowGroup { Notebook() }
+        WindowGroup { root }
         #endif
     }
 }
@@ -32,6 +41,9 @@ enum Tool: String, CaseIterable {
 @MainActor @Observable
 final class Editor {
     private(set) var page = Page()
+    #if PHASE0_BENCH
+    func showFixture(_ next: Page) { page = next }
+    #endif
     private(set) var ready = false
     private(set) var saving = false
     private(set) var failure: String?
@@ -505,6 +517,9 @@ struct Sheet: View {
                     .scrollContentBackground(.hidden)
                     .font(.system(size: 21))
                     .accessibilityLabel("Note text")
+                    #if PHASE0_BENCH
+                    .onChange(of: editor.page.text) { _, _ in FrameProbe.shared.ready("text") }
+                    #endif
                 if editor.page.text.isEmpty {
                     Text("Type your notes here…").foregroundStyle(.tertiary)
                         .font(.system(size: 21)).padding(5).allowsHitTesting(false)

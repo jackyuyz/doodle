@@ -6,7 +6,7 @@
 **Project name:** Doodle  
 **Recommended GitHub repository:** `doodle`  
 **Primary platforms:** iPadOS and macOS  
-**Status:** MVP defined. Phase 0 is planned. No implementation or benchmark results are implied.
+**Status:** Phase 0 complete. See the [acceptance results and dense-page performance limits](docs/Phase0.md). Phase 1 has not started.
 
 > An AI-native, local-first notebook where people and AI agents can read, write, and think together.
 

@@ -12,6 +12,9 @@ struct InkPreview: View {
             .overlay {
                 if let image { Image(nsImage: image).resizable() }
             }
+            #if PHASE0_BENCH
+            .onChange(of: image) { _, _ in FrameProbe.shared.ready("ink", count: drawing.strokes.count) }
+            #endif
             .task(id: drawing) {
                 image = drawing.strokes.isEmpty ? nil : drawing.image(from: rect, scale: 2)
             }

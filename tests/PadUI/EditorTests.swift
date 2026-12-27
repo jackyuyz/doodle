@@ -70,9 +70,10 @@ import XCTest
         let source = app.textViews["latexSource"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         XCTAssertEqual(source.value as? String, "y=x^2")
-        source.tap()
-        source.typeKey(.rightArrow, modifierFlags: .command)
+        // Tap past the short first line so placement doesn't depend on keyboard shortcuts.
+        source.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.15)).tap()
         source.typeText("+1")
+        XCTAssertEqual(source.value as? String, "y=x^2+1")
         let save = app.buttons["saveFormula"]
         XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 8))
         save.tap()

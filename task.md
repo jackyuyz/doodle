@@ -58,3 +58,10 @@
 - Recorded the tester’s confirmation of insertion, cross-device sync and undo in [M4](docs/M4.md). The previous pending status predates this report.
 - Linked the [Phase 0 acceptance summary](docs/Phase0.md) from the [README](README.md) and checked the evidence against Section 10 of [SPEC](SPEC.md).
 - Checked local links and whitespace. No product code changed during this acceptance review, so the M4 test results above still apply.
+
+## 2026-12-27 · Feature · Measure Phase 0 performance and complete device acceptance
+
+- Added an opt-in [native benchmark](apps/Shared/Phase0Bench.swift), [isolated relay runner and report](tools/phase0/README.md) and a Mac storage comparison. Regenerated the Xcode project for both targets.
+- Recorded physical Apple Pencil, offline recovery, propagation and dense-page trials on an M4 iPad Pro and M3 Pro Mac in the [Phase 0 results](docs/Phase0.md). Updated the [M1](docs/M1.md), [M2](docs/M2.md) and [specification](SPEC.md) status. Restored the regular iPad build.
+- DoodleKit and Mac host suites passed. Four iPad simulator cases passed on the first run. The formula test inserted text at the wrong end, so the [UI test](tests/PadUI/EditorTests.swift) now taps the line end and checks the edited value before saving. It passed twice on rerun.
+- Recomputed the timing results and checked script syntax, local links and whitespace.

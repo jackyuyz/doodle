@@ -605,3 +605,49 @@ func liveAnnotationSync() async throws {
         #expect(try await store.pending().isEmpty)
     }
 }
+
+#if PHASE0_BENCH
+import Automerge
+import CryptoKit
+
+/// Compare identical samples in two disposable documents. Never opens a user page.
+@Test func phaseZeroInkEncoding() throws {
+    let inline = Document()
+    let refs = Document()
+    let maps = try [inline, refs].map { doc in
+        let ink = try doc.putObject(obj: .ROOT, key: "ink", ty: .Map)
+        let order = try doc.putObject(obj: .ROOT, key: "order", ty: .List)
+        return (ink, order)
+    }
+    var assets = [Data:Data]()
+    for i in 0..<50000 {
+        try autoreleasepool {
+            let x = CGFloat(i % 32) * 21 + 28
+            let y = CGFloat((i / 32) % 32) * 18 + 26
+            let points = (0..<12).map { n in
+                PKStrokePoint(location: CGPoint(x: x + CGFloat(n), y: y + 5 * sin(CGFloat(n) / 3)),
+                              timeOffset: Double(n) * 0.006, size: CGSize(width: 2, height: 2),
+                              opacity: 1, force: 0.7, azimuth: 0, altitude: .pi / 2)
+            }
+            let pen = PKStroke(ink: PKInk(.pen, color: .black),
+                               path: PKStrokePath(controlPoints: points, creationDate: Date()))
+            let id = pen.id.uuidString
+            let data = PKDrawing(strokes: [pen]).dataRepresentation()
+            let hash = Data(SHA256.hash(data: data))
+            assets[hash] = data
+            for (j, doc) in [inline, refs].enumerated() {
+                try doc.insert(obj: maps[j].1, index: UInt64(i), value: .String(id))
+                try doc.put(obj: maps[j].0, key: id, value: .Bytes(j == 0 ? data : hash))
+            }
+        }
+        if [1000, 10000, 50000].contains(i + 1) {
+            let a = inline.save()
+            let b = refs.save()
+            let bytes = assets.values.reduce(0) { $0 + $1.count }
+            print("P0 encoding count=\(i + 1) inline=\(a.count) references=\(b.count) rawAssets=\(bytes) unique=\(assets.count)")
+            #expect(inline.keys(obj: maps[0].0).count == i + 1)
+            #expect(refs.keys(obj: maps[1].0).count == i + 1)
+        }
+    }
+}
+#endif

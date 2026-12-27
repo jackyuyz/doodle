@@ -65,6 +65,9 @@ struct InkCanvas: UIViewRepresentable {
         }
 
         func canvasViewDidFinishRendering(_ canvasView: PKCanvasView) {
+            #if PHASE0_BENCH
+            FrameProbe.shared.ready("ink", count: canvasView.drawing.strokes.count)
+            #endif
             guard !loaded else { return }
             DispatchQueue.main.async { self.loadIfNeeded(canvasView) }
         }
