@@ -6,7 +6,12 @@ public struct Page: Sendable {
     public static let size = CGSize(width: 768, height: 1024)
     public static let textHeight: CGFloat = 128
     public var id: UUID
-    public var drawing: PKDrawing
+    // Value copies share this token until a drawing mutation, including writeback
+    // through drawing.strokes. Typing never needs to inspect the stroke array.
+    internal private(set) var inkVersion = UUID()
+    public var drawing: PKDrawing {
+        didSet { inkVersion = UUID() }
+    }
     public var text: String
     public var revision: Int
     public internal(set) var annotations: [UUID: Annotation] = [:]
@@ -22,7 +27,8 @@ public struct Page: Sendable {
     }
 
     public func selection(_ ids: Set<UUID>) -> PKDrawing {
-        PKDrawing(strokes: drawing.strokes.filter { ids.contains($0.id) })
+        guard !ids.isEmpty else { return PKDrawing() }
+        return PKDrawing(strokes: drawing.strokes.filter { ids.contains($0.id) })
     }
 }
 

@@ -153,15 +153,19 @@ private func stroke(_ n: Int) -> PKStroke {
             probe.start()
             defer { probe.stop(); network?.cancel() }
             try await Task.sleep(for: .seconds(1))
-            #if os(macOS)
-            let text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
-            #else
-            let input = URL.cachesDirectory.appending(path: run + ".doodlepair")
-            guard let text = try? String(contentsOf: input, encoding: .utf8) else { throw BenchError.missingPair }
-            #endif
-            let pair = try Pairing(text)
-            if env["P0_SCALE"] != nil { try await scale(pair, env: env) }
-            else { try await propagation(pair, count: Int(env["P0_COUNT"] ?? "") ?? 100) }
+            if env["P1_COUNT"] != nil {
+                try await baseline(env)
+            } else {
+                #if os(macOS)
+                let text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+                #else
+                let input = URL.cachesDirectory.appending(path: run + ".doodlepair")
+                guard let text = try? String(contentsOf: input, encoding: .utf8) else { throw BenchError.missingPair }
+                #endif
+                let pair = try Pairing(text)
+                if env["P0_SCALE"] != nil { try await scale(pair, env: env) }
+                else { try await propagation(pair, count: Int(env["P0_COUNT"] ?? "") ?? 100) }
+            }
             record("done \(wall())")
             status = "Benchmark complete"
         } catch {
@@ -409,6 +413,88 @@ struct BenchmarkView: View {
                 .frame(height: Page.size.height * 0.70, alignment: .top)
             Spacer(minLength: 0)
         }.task { await trial.run() }
+    }
+}
+
+/// One writer and one receiver on the same device. No relay, notebook or key.
+private extension Trial {
+    func baseline(_ env: [String: String]) async throws {
+        guard let count = Int(env["P1_COUNT"] ?? ""), (1...1000).contains(count),
+              let dense = Int(env["P1_DENSE"] ?? "12"), (1...1000).contains(dense) else {
+            throw BenchError.invalidRun
+        }
+        for size in [1000, 10000, 50000] {
+            status = "Measuring \(size) strokes"
+            editor.showFixture(Page())
+            let url = folder.appending(path: "\(size).sqlite")
+            let room = UUID()
+            let seedCount = try await Task.detached {
+                let seed = try PageStore(url: url, room: room)
+                var page = await seed.load()
+                for start in stride(from: 0, to: size, by: 3000) {
+                    page.drawing.strokes.append(contentsOf: (start..<min(start + 3000, size)).map(stroke))
+                    page.revision = try await seed.commit(page)
+                    guard let packet = try await seed.pending().first else { throw BenchError.invalidRun }
+                    try await seed.receive(packet, sequence: page.revision)
+                }
+                return page.revision
+            }.value
+            // Clone a quiescent SQLite image after checkpointing its journal.
+            let peer = folder.appending(path: "peer-\(size).sqlite")
+            try await Task.detached {
+                var db: OpaquePointer?
+                defer { sqlite3_close(db) }
+                guard sqlite3_open(url.path, &db) == SQLITE_OK,
+                      sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil) == SQLITE_OK else {
+                    throw BenchError.invalidRun
+                }
+                try FileManager.default.copyItem(at: url, to: peer)
+            }.value
+            let start = elapsed()
+            let writer = try await Task.detached { try PageStore(url: url, room: room) }.value
+            var page = await writer.load()
+            record("reopen \(size) \(elapsed() - start) \(peak())")
+            let receiver = try await Task.detached { try PageStore(url: peer, room: room) }.value
+            guard try await receiver.cursor() == seedCount else { throw BenchError.invalidRun }
+            let samples = size == 50000 ? dense : count
+            for i in 0..<samples {
+                for kind in ["ink", "text"] {
+                    let t = elapsed()
+                    if kind == "ink" { page.drawing.strokes.append(stroke(size + i)) }
+                    else { page.text = "Edit \(i)" }
+                    let drafted = elapsed()
+                    page.revision = try await writer.commit(page)
+                    let committed = elapsed()
+                    guard let packet = try await writer.pending().first else { throw BenchError.invalidRun }
+                    try await writer.receive(packet, sequence: page.revision)
+                    let sent = elapsed()
+                    guard let applied = try await receiver.receive(packet, sequence: page.revision) else {
+                        throw BenchError.invalidRun
+                    }
+                    let received = elapsed()
+                    guard applied.text == page.text, applied.drawing.strokes.count == size + i + 1,
+                          applied.drawing.strokes.last?.id == page.drawing.strokes.last?.id else {
+                        throw BenchError.invalidRun
+                    }
+                    record("edit \(size) \(kind) \(i) \(drafted-t) \(committed-drafted) \(received-sent) \(packet.payload.count) \(peak())")
+                }
+            }
+            let final = await receiver.load()
+            guard final.drawing.strokes.map(\.id) == page.drawing.strokes.map(\.id),
+                  try await writer.pending().isEmpty, try await receiver.pending().isEmpty else {
+                throw BenchError.invalidRun
+            }
+            // Present the same page separately so rendering doesn't pollute store timings.
+            for i in 0...min(12, samples) {
+                if i > 0 { page.drawing.strokes.append(stroke(size + samples + i)) }
+                let n = page.drawing.strokes.count
+                probe.arm("ink", n)
+                let t = elapsed()
+                editor.showFixture(page)
+                try await wait(15) { probe.frame != nil }
+                record("render \(size) \(i) \(elapsed()-t) \(peak())")
+            }
+        }
     }
 }
 #endif

@@ -651,3 +651,78 @@ import CryptoKit
     }
 }
 #endif
+
+/// Check every incremental result against the independent journal decoder.
+/// Include a middle edit with an unchanged prefix and suffix before an append.
+@Test func incrementalInkMatchesJournal() async throws {
+    let room = UUID()
+    let local = database(), remote = database()
+    let a = try PageStore(url: local, room: room)
+    let b = try PageStore(url: remote, room: room)
+    var page = await a.load()
+    let sample = SampleInk.parabola().strokes
+    for step in 1...10 {
+        switch step {
+        case 1: page.drawing = PKDrawing(strokes: sample.prefix(6))
+        case 2:
+            page.drawing = page.moving([sample[2].id], by: CGSize(width: 23, height: 2))
+            page.drawing.strokes.append(sample[6])
+        case 3: page.text = "Text only 🖋"
+        case 4: page.drawing.strokes.remove(at: 3)
+        case 5: page.drawing.strokes.insert(sample[3], at: 3)
+        case 6: page.drawing.strokes.swapAt(2, 4)
+        case 7:
+            page.drawing.strokes.remove(at: 4)
+            page.drawing.strokes.removeFirst()
+            page.drawing.strokes.append(contentsOf: sample.suffix(2))
+            page.text = ""
+        case 8: page.drawing = page.moving([sample[4].id], by: CGSize(width: 3, height: 17))
+        case 9: page.drawing = PKDrawing()
+        default: page.drawing = PKDrawing(strokes: sample)
+        }
+        page.revision = try await a.commit(page)
+        #expect(page.revision == step)
+        let packet = try #require(try await a.pending().first)
+        let applied = try #require(try await b.receive(packet, sequence: step))
+        try await a.receive(packet, sequence: step)
+        #expect(try await b.receive(packet, sequence: step) == nil)
+        for result in [applied, try await PageStore(url: remote, room: room).load(),
+                       try await PageStore(url: local, room: room).load()] {
+            #expect(result.text == page.text && result.revision == step)
+            #expect(result.hiddenConflicts.isEmpty)
+            #expect(result.drawing.strokes.map(\.id) == page.drawing.strokes.map(\.id))
+            #expect(result.drawing.strokes.map(\.transform) == page.drawing.strokes.map(\.transform))
+        }
+    }
+}
+
+@Test func concurrentDraftAndFailedInkSaveKeepIndexConsistent() async throws {
+    let room = UUID()
+    let url = database()
+    let a = try PageStore(url: url, room: room)
+    let b = try PageStore(url: database(), room: room)
+    let sample = SampleInk.parabola().strokes
+    let base = await a.load()
+    var left = base, right = await b.load()
+    left.drawing = PKDrawing(strokes: sample.prefix(2))
+    right.drawing = PKDrawing(strokes: sample.suffix(2))
+    try await b.commit(right)
+    try await a.receive(try #require(try await b.pending().first), sequence: 1)
+    let result = try await a.commitDraft(left, from: base)
+    #expect(result.draft.drawing.strokes.count == 2)
+    #expect(result.merged.drawing.strokes.count == 4)
+    var next = result.merged
+    next.drawing.strokes.append(sample[4])
+    next.revision = try await a.commit(next)
+    let stale = try PageStore(url: url, room: room)
+    var failed = await stale.load()
+    failed.drawing.strokes.removeFirst()
+    next.text = "saved"
+    try await a.commit(next)
+    await #expect(throws: (any Error).self) { try await stale.commit(failed) }
+    let original = await stale.load()
+    #expect(original.drawing.strokes.map(\.id) == next.drawing.strokes.map(\.id))
+    let reopened = try await PageStore(url: url, room: room).load()
+    #expect(reopened.drawing.strokes.map(\.id) == next.drawing.strokes.map(\.id))
+    #expect(reopened.text == next.text)
+}

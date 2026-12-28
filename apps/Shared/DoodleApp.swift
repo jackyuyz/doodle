@@ -214,7 +214,7 @@ final class Editor {
         guard next.revision >= base.revision else { return }
         base = next
         page = next
-        selected.formIntersection(page.drawing.strokes.map(\.id))
+        if !selected.isEmpty { selected.formIntersection(page.drawing.strokes.map(\.id)) }
     }
 
     func setText(_ text: String) {
@@ -273,7 +273,7 @@ final class Editor {
 
     private func replaceInk(_ next: PKDrawing) {
         page.drawing = next
-        selected.formIntersection(next.strokes.map(\.id))
+        if !selected.isEmpty { selected.formIntersection(next.strokes.map(\.id)) }
         save()
     }
 

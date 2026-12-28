@@ -65,3 +65,9 @@
 - Recorded physical Apple Pencil, offline recovery, propagation and dense-page trials on an M4 iPad Pro and M3 Pro Mac in the [Phase 0 results](docs/Phase0.md). Updated the [M1](docs/M1.md), [M2](docs/M2.md) and [specification](SPEC.md) status. Restored the regular iPad build.
 - DoodleKit and Mac host suites passed. Four iPad simulator cases passed on the first run. The formula test inserted text at the wrong end, so the [UI test](tests/PadUI/EditorTests.swift) now taps the line end and checks the edited value before saving. It passed twice on rerun.
 - Recomputed the timing results and checked script syntax, local links and whitespace.
+
+## 2026-12-27 · Feature · Measure Phase 1 ink performance and apply incremental edits
+
+- Added P1-1 isolated store and redraw trials in the [native harness](apps/Shared/Phase0Bench.swift), a [trace validator](tools/phase1/report.py) and [M5 evidence](docs/M5.md). Updated the README and specification status.
+- Implemented P1-2 stroke indexing and patch handling in [InkDelta](packages/DoodleKit/Sources/DoodleKit/InkDelta.swift) and [PageStore](packages/DoodleKit/Sources/DoodleKit/PageStore.swift). Added Mac tests comparing mixed edits to reopened journals, including failed writes and concurrent drafts.
+- Passed 9 package integration tests, 19 Mac host tests and 5 iPad simulator tests. Ran Debug benchmarks on the M4 iPad and M3 Pro Mac, a Mac Release comparison and a separate paired Wi-Fi regression. Reinstalled regular development builds. Reconnected both regular builds to the original shared room after a Wi-Fi address change.

@@ -21,6 +21,7 @@ public actor PageStore {
     private let queue: DatabaseQueue
     private var document: Document
     private var page: Page
+    private var index: InkIndex
 
     private let room: UUID?
     private var wake: AsyncStream<Void>.Continuation?
@@ -78,6 +79,7 @@ public actor PageStore {
         self.queue = queue
         self.document = doc
         self.page = page
+        self.index = InkIndex(page.drawing)
     }
 
     public func load() -> Page { page }
@@ -91,6 +93,44 @@ public actor PageStore {
         return (text, order, ink)
     }
 
+    static func stroke(_ id: UUID, in doc: Document, ink: ObjId) throws -> PKStroke {
+        guard case let .Scalar(.Bytes(bytes)) = try doc.get(obj: ink, key: id.uuidString) else {
+            throw PageError.invalidDocument
+        }
+        let strokes = try PKDrawing(data: bytes).strokes
+        guard strokes.count == 1, var stroke = strokes.first else { throw PageError.invalidDocument }
+        stroke.id = id
+        return stroke
+    }
+
+    private static func note(_ key: String, in doc: Document, pageID: UUID) throws -> Annotation? {
+        guard let value = try doc.get(obj: .ROOT, key: key) else { return nil }
+        guard case let .Scalar(.Bytes(data)) = value,
+              let note = try? JSONDecoder().decode(Annotation.self, from: data),
+              key == "ai:" + note.id.uuidString, note.pageID == pageID, note.isValid
+        else { throw PageError.invalidDocument }
+        return note
+    }
+
+    private func merge(_ data: Data) throws -> (Page, InkIndex.Change) {
+        let patches = try document.applyEncodedChangesWithPatches(encoded: data)
+        let fields = try Self.fields(document)
+        var next = page
+        next.revision += 1
+        if let delta = ResolvedInk(patches, text: fields.text, order: fields.order,
+                                   ink: fields.ink, count: index.positions.count),
+           let change = try delta.apply(to: &next, index: index, doc: document, ink: fields.ink, order: fields.order) {
+            if delta.textChanged { next.text = try document.text(obj: fields.text) }
+            for key in delta.notes {
+                guard let id = UUID(uuidString: String(key.dropFirst(3))) else { throw PageError.invalidDocument }
+                next.annotations[id] = try Self.note(key, in: document, pageID: page.id)
+            }
+            next.frontier = document.heads().raw()
+            return (next, change)
+        }
+        return (try Self.decode(document, revision: next.revision), .rebuild)
+    }
+
     private static func decode(_ doc: Document, revision: Int) throws -> Page {
         let fields = try fields(doc)
         guard case let .Scalar(.String(rawID)) = try doc.get(obj: .ROOT, key: "page"),
@@ -98,24 +138,14 @@ public actor PageStore {
         var seen = Set<UUID>()
         let strokes = try doc.values(obj: fields.order).compactMap { value -> PKStroke? in
             guard case let .Scalar(.String(key)) = value,
-                  let strokeID = UUID(uuidString: key),
-                  case let .Scalar(.Bytes(bytes)) = try doc.get(obj: fields.ink, key: key)
-            else { throw PageError.invalidDocument }
+                  let strokeID = UUID(uuidString: key) else { throw PageError.invalidDocument }
             guard seen.insert(strokeID).inserted else { return nil }
-            let drawing = try PKDrawing(data: bytes)
-            guard drawing.strokes.count == 1, var stroke = drawing.strokes.first else {
-                throw PageError.invalidDocument
-            }
-            stroke.id = strokeID
-            return stroke
+            return try stroke(strokeID, in: doc, ink: fields.ink)
         }
         var result = Page(id: id, drawing: PKDrawing(strokes: strokes), text: try doc.text(obj: fields.text), revision: revision)
         result.frontier = doc.heads().raw()
         for key in doc.keys(obj: .ROOT) where key.hasPrefix("ai:") {
-            guard case let .Scalar(.Bytes(data)) = try doc.get(obj: .ROOT, key: key),
-                  let note = try? JSONDecoder().decode(Annotation.self, from: data),
-                  key == "ai:" + note.id.uuidString, note.pageID == id, note.isValid
-            else { throw PageError.invalidDocument }
+            guard let note = try note(key, in: doc, pageID: id) else { throw PageError.invalidDocument }
             result.annotations[note.id] = note
         }
         // The order list controls visibility. A concurrent move can leave
@@ -148,8 +178,17 @@ public actor PageStore {
         do {
             let fields = try Self.fields(branch)
             if next.text != base.text { try branch.updateText(obj: fields.text, value: next.text) }
-            if next.drawing != base.drawing || next.drawing.strokes.map(\.id) != base.drawing.strokes.map(\.id) {
-                try Self.updateInk(next.drawing, from: base, document: branch, order: fields.order, ink: fields.ink)
+            var indexChange = InkIndex.Change.unchanged
+            if next.inkVersion != base.inkVersion {
+                if !concurrent, page.inkVersion == base.inkVersion,
+                   branch.length(obj: fields.order) == UInt64(index.positions.count),
+                   let delta = index.delta(to: next.drawing) {
+                    indexChange = try delta.write(to: branch, order: fields.order, ink: fields.ink,
+                                                  count: index.positions.count)
+                } else {
+                    try Self.updateInk(next.drawing, from: base, document: branch, order: fields.order, ink: fields.ink)
+                    indexChange = .rebuild
+                }
             }
             branch.commitWith(message: op)
             let changes = try branch.encodeChangesSince(heads: heads)
@@ -157,9 +196,9 @@ public actor PageStore {
             var draft = next
             draft.frontier = branch.heads().raw()
             draft.revision = page.revision + 1
-            if concurrent { try document.applyEncodedChanges(encoded: changes) }
-            let merged = concurrent ? try Self.decode(document, revision: draft.revision) : draft
+            let (merged, change) = concurrent ? try merge(changes) : (draft, indexChange)
             try persist(operation: op, payload: changes, revision: merged.revision)
+            index.apply(change, to: merged.drawing)
             page = merged
             return (draft, merged)
         } catch {
@@ -303,11 +342,11 @@ extension PageStore {
         if known { return nil }
         let heads = document.heads()
         do {
-            try document.applyEncodedChanges(encoded: packet.payload)
+            let (merged, change) = try merge(packet.payload)
             guard document.heads() != heads else { throw SyncError.invalidMessage }
-            let merged = try Self.decode(document, revision: page.revision + 1)
             guard merged.id == room else { throw SyncError.notShared }
             try persist(operation: packet.operation, payload: packet.payload, revision: merged.revision, sequence: sequence)
+            index.apply(change, to: merged.drawing)
             page = merged
             return merged
         } catch {
@@ -334,6 +373,7 @@ extension PageStore {
             let data = try document.encodeChangesSince(heads: heads)
             if data.isEmpty { return }
             try persist(operation: op, payload: data, revision: updated.revision)
+            index.apply(.rebuild, to: updated.drawing)
             page = updated
         } catch {
             document = try document.forkAt(heads: heads)
