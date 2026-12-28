@@ -726,3 +726,83 @@ import CryptoKit
     #expect(reopened.drawing.strokes.map(\.id) == next.drawing.strokes.map(\.id))
     #expect(reopened.text == next.text)
 }
+
+@Test func gridPreservesHitOrderAndLassoGeometry() {
+    var page = Page(drawing: SampleInk.parabola())
+    var grid = InkGrid()
+    grid.update(page.drawing)
+    let ids = Set(page.drawing.strokes.suffix(3).map(\.id))
+    for _ in 0..<2 {
+        for x in stride(from: 0, through: 704, by: 64) {
+            for y in [64, 128, 320, 384, 512, 640] {
+                let point = CGPoint(x: x, y: y)
+                #expect(grid.stroke(at: point, radius: 10) == page.stroke(at: point, radius: 10))
+                let path = CGPath(ellipseIn: CGRect(x: x - 90, y: y - 100, width: 180, height: 200), transform: nil)
+                #expect(grid.enclosed(by: path) == page.enclosed(by: path))
+            }
+        }
+        #expect(grid.selection(ids).strokes.map(\.id) == page.selection(ids).strokes.map(\.id))
+        page.drawing = page.moving(ids, by: CGSize(width: 32, height: 121))
+        grid.update(page.drawing)
+    }
+    let overlap = SampleInk.parabola().strokes[6]
+    page.drawing.strokes.append(overlap)
+    grid.update(page.drawing)
+    #expect(grid.stroke(at: CGPoint(x: 384, y: 392), radius: 10) == overlap.id)
+}
+
+@Test func tilesInvalidateBothSidesOfMovesAndClearErasedInk() async throws {
+    let renderer = InkTileRenderer()
+    let sample = SampleInk.parabola().strokes
+    var page = Page(drawing: PKDrawing(strokes: [sample[6]]))
+    let first = try await renderer.render(page)
+    #expect(first.images.count >= 5) // horizontal axis crosses tile boundaries
+    page.text = "No paint"
+    let typed = try await renderer.render(page)
+    #expect(typed.redrawn.isEmpty)
+    page.drawing.strokes.append(sample[0])
+    let append = try await renderer.render(page)
+    #expect(append.redrawn == [0])
+    for (cell, image) in first.images { #expect(append.images[cell] === image) }
+    page.drawing = page.moving([sample[0].id], by: CGSize(width: 256, height: 512))
+    let moved = try await renderer.render(page)
+    #expect(moved.redrawn == [0, 26])
+    #expect(moved.images[0] == nil && moved.images[26] != nil)
+    page.drawing.strokes.removeLast()
+    let erased = try await renderer.render(page)
+    #expect(erased.redrawn == [26])
+    #expect(Set(erased.images.keys) == Set(first.images.keys))
+    page.drawing = PKDrawing()
+    let empty = try await renderer.render(page)
+    #expect(empty.images.isEmpty)
+    let switched = try await renderer.render(Page(drawing: PKDrawing(strokes: [sample[1]])))
+    // The short horizontal stroke spans x=120…148 across the 128-point seam.
+    #expect(Set(switched.images.keys) == [0, 1])
+}
+
+@Test func compactUndoRetainsOnlyChangedInk() throws {
+    let original = SampleInk.parabola()
+    var appended = original
+    let extra = SampleInk.parabola().strokes[0]
+    appended.strokes.append(extra)
+    let add = InkEdit(before: original, after: appended)
+    #expect(add.retainedStrokeCount == 1)
+    var erased = appended
+    erased.strokes.removeSubrange(2...4)
+    erased.strokes.removeFirst()
+    let erase = InkEdit(before: appended, after: erased)
+    #expect(erase.retainedStrokeCount == 4)
+    let peer = SampleInk.parabola().strokes[1]
+    erased.strokes.append(peer)
+    let restored = try #require(erase.applied(to: erased, undo: true))
+    #expect(restored.strokes.map(\.id) == appended.strokes.map(\.id) + [peer.id])
+    #expect(erase.applied(to: restored, undo: false)?.strokes.map(\.id) == erased.strokes.map(\.id))
+    let moved = Page(drawing: appended).moving([extra.id], by: CGSize(width: 10, height: 16))
+    #expect(add.applied(to: moved, undo: true) == nil)
+    #expect(InkEdit(before: appended, after: moved).retainedStrokeCount == 2)
+    var reordered = original
+    reordered.strokes.swapAt(1, 4)
+    let swap = InkEdit(before: original, after: reordered)
+    #expect(swap.applied(to: reordered, undo: true)?.strokes.map(\.id) == original.strokes.map(\.id))
+    #expect(swap.applied(to: original, undo: false)?.strokes.map(\.id) == reordered.strokes.map(\.id))
+}

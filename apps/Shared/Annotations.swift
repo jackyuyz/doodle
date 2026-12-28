@@ -12,6 +12,7 @@ extension Page {
     /// Identical page-space layout for preview, Mac and iPad. Prefer an open
     /// strip beside the target. On a crowded page, leave a small tappable pin.
     func placements(including proposal: Annotation? = nil) -> [Placement] {
+        guard proposal != nil || !annotations.isEmpty else { return [] }
         let surface = CGRect(x: 8, y: 8, width: Self.size.width - 16, height: Self.size.height - Self.textHeight - 16)
         var occupied = drawing.strokes.map { $0.renderBounds.insetBy(dx: -5, dy: -5) }
         var notes = annotations

@@ -494,7 +494,37 @@ private extension Trial {
                 try await wait(15) { probe.frame != nil }
                 record("render \(size) \(i) \(elapsed()-t) \(peak())")
             }
+            let drawingPage = page
+            let metrics = try await Task.detached { try probeSelection(drawingPage) }.value
+            record("selection \(size) \(metrics)")
         }
     }
+}
+
+/// Time the same region on the final drawing with and without the grid.
+/// Check every selected ID before accepting a timing. Index setup is separate.
+private func probeSelection(_ page: Page) throws -> String {
+    var index = InkGrid()
+    let start = elapsed()
+    index.update(page.drawing)
+    let build = elapsed() - start
+    var scan = [Double](), indexed = [Double]()
+    for i in 0..<12 {
+        let rect = CGRect(x: 35 + 43 * i, y: 45 + 32 * i, width: 80, height: 48)
+        let path = CGPath(ellipseIn: rect, transform: nil)
+        let t = elapsed()
+        let expected = page.enclosed(by: path)
+        let mid = elapsed()
+        let actual = index.enclosed(by: path)
+        let end = elapsed()
+        guard actual == expected, !expected.isEmpty else { throw BenchError.invalidRun }
+        scan.append(mid - t)
+        indexed.append(end - mid)
+    }
+    var next = page.drawing
+    next.strokes.append(stroke(77))
+    let delta = InkEdit(before: page.drawing, after: next)
+    guard delta.retainedStrokeCount == 1 else { throw BenchError.invalidRun }
+    return ([build] + scan + indexed).map { String($0) }.joined(separator: " ")
 }
 #endif

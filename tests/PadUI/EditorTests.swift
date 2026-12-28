@@ -190,6 +190,84 @@ import XCTest
         XCTAssertFalse(active.exists)
     }
 
+    func testOverlayPenHandoff() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DOODLE_TEST_PAGE"] = UUID().uuidString
+        app.launchEnvironment["DOODLE_TEST_OVERLAY"] = "1"
+        app.launch()
+        let count = app.staticTexts["inkCount"]
+        func check(_ expected: Int) {
+            XCTAssertTrue(count.wait(for: \.label, toEqual: "\(expected) strokes", timeout: 6))
+            XCTAssertTrue(app.staticTexts["saveState"].wait(for: \.label, toEqual: "Saved locally", timeout: 6))
+        }
+        func draw(_ y: Double) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: y))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.41, dy: y))
+            start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+        }
+        XCTAssertTrue(count.waitForExistence(timeout: 10))
+        app.buttons["options"].tap()
+        app.buttons["Insert Sample Drawing"].tap()
+        check(11)
+        draw(0.72)
+        check(12)
+        draw(0.78)
+        check(13)
+        app.buttons["undoInk"].tap()
+        check(12)
+        app.buttons["redoInk"].tap()
+        check(13)
+        app.buttons["eraser"].tap()
+        draw(0.72)
+        check(12)
+        app.buttons["pencil.tip"].tap()
+        draw(0.68)
+        check(13)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(count.waitForExistence(timeout: 10))
+        check(13)
+        app.buttons["lasso"].tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.34, dy: 0.78)).tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "1 selected", timeout: 5))
+    }
+
+    func testMoveLongSelectionOnce() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DOODLE_TEST_PAGE"] = UUID().uuidString
+        app.launch()
+        let count = app.staticTexts["inkCount"]
+        func point(_ x: Double, _ y: Double) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+        }
+        XCTAssertTrue(count.waitForExistence(timeout: 10))
+        point(0.19, 0.48).press(forDuration: 0.1, thenDragTo: point(0.81, 0.48))
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "1 stroke", timeout: 5))
+        app.buttons["lasso"].tap()
+        let source = point(0.5, 0.48), target = point(0.5, 0.74)
+        source.tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "1 selected", timeout: 5))
+        let identity = count.value as? String
+        XCTAssertNotNil(identity)
+        source.press(forDuration: 0.15, thenDragTo: target, withVelocity: 90, thenHoldForDuration: 0.5)
+        XCTAssertTrue(app.staticTexts["saveState"].wait(for: \.label, toEqual: "Saved locally", timeout: 6))
+
+        func verify(_ empty: XCUICoordinate, _ occupied: XCUICoordinate) {
+            empty.tap()
+            XCTAssertTrue(count.wait(for: \.label, toEqual: "1 stroke", timeout: 5))
+            occupied.tap()
+            XCTAssertTrue(count.wait(for: \.label, toEqual: "1 selected", timeout: 5))
+            XCTAssertEqual(count.value as? String, identity)
+        }
+        verify(source, target)
+        app.buttons["undoInk"].tap()
+        verify(target, source)
+        app.buttons["redoInk"].tap()
+        verify(source, target)
+    }
+
     func testPencilKitRoundTrip() {
         continueAfterFailure = false
         let app = XCUIApplication()

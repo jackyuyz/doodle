@@ -2,6 +2,7 @@ import DoodleKit
 import PencilKit
 import SwiftUI
 
+#if PHASE0_BENCH
 struct InkPreview: View {
     let drawing: PKDrawing
     @State private var image: NSImage?
@@ -21,6 +22,8 @@ struct InkPreview: View {
     }
 }
 
+#endif
+
 struct MacLasso: View {
     let editor: Editor
     @State private var trace: [CGPoint] = []
@@ -31,7 +34,7 @@ struct MacLasso: View {
             if trace.count > 1 {
                 outline = Path { path in path.addLines(trace); path.closeSubpath() }
             } else if !editor.selected.isEmpty {
-                let bounds = editor.page.selection(editor.selected).bounds.insetBy(dx: -8, dy: -8)
+                let bounds = editor.inkGrid.selection(editor.selected).bounds.insetBy(dx: -8, dy: -8)
                 outline = Path(roundedRect: bounds, cornerRadius: 8)
             } else { return }
             context.fill(outline, with: .color(.teal.opacity(0.08)))
@@ -50,9 +53,9 @@ struct MacLasso: View {
                 contour.closeSubpath()
                 let box = contour.boundingBox
                 if max(box.width, box.height) < 5 {
-                    editor.selected = editor.page.stroke(at: event.location, radius: 9 / editor.zoom).map { [$0] } ?? []
+                    editor.selected = editor.inkGrid.stroke(at: event.location, radius: 9 / editor.zoom).map { [$0] } ?? []
                 } else {
-                    editor.selected = editor.page.enclosed(by: contour)
+                    editor.selected = editor.inkGrid.enclosed(by: contour)
                 }
             })
     }

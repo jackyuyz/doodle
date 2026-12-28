@@ -8,7 +8,7 @@ public struct Page: Sendable {
     public var id: UUID
     // Value copies share this token until a drawing mutation, including writeback
     // through drawing.strokes. Typing never needs to inspect the stroke array.
-    internal private(set) var inkVersion = UUID()
+    public private(set) var inkVersion = UUID()
     public var drawing: PKDrawing {
         didSet { inkVersion = UUID() }
     }
@@ -66,10 +66,7 @@ extension Page {
         let area = CGRect(x: point.x - radius, y: point.y - radius, width: 2 * radius, height: 2 * radius)
         return drawing.strokes.reversed().first { stroke in
             guard stroke.renderBounds.intersects(area) else { return false }
-            return stroke.path.interpolatedPoints(by: .distance(2)).contains { sample in
-                let p = sample.location.applying(stroke.transform)
-                return hypot(point.x - p.x, point.y - p.y) <= radius
-            }
+            return stroke.hits(point, radius: radius)
         }?.id
     }
 
@@ -77,15 +74,7 @@ extension Page {
         let box = contour.boundingBoxOfPath
         return Set(drawing.strokes.compactMap { stroke -> UUID? in
             guard box.intersects(stroke.renderBounds) else { return nil }
-            var inside = 0
-            var total = 0
-            for point in stroke.path.interpolatedPoints(by: .distance(3)) {
-                total += 1
-                if contour.contains(point.location.applying(stroke.transform), using: .evenOdd) {
-                    inside += 1
-                }
-            }
-            return inside > 0 && inside * 2 >= total ? stroke.id : nil
+            return stroke.enclosed(by: contour) ? stroke.id : nil
         })
     }
 

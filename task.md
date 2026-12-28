@@ -71,3 +71,15 @@
 - Added P1-1 isolated store and redraw trials in the [native harness](apps/Shared/Phase0Bench.swift), a [trace validator](tools/phase1/report.py) and [M5 evidence](docs/M5.md). Updated the README and specification status.
 - Implemented P1-2 stroke indexing and patch handling in [InkDelta](packages/DoodleKit/Sources/DoodleKit/InkDelta.swift) and [PageStore](packages/DoodleKit/Sources/DoodleKit/PageStore.swift). Added Mac tests comparing mixed edits to reopened journals, including failed writes and concurrent drafts.
 - Passed 9 package integration tests, 19 Mac host tests and 5 iPad simulator tests. Ran Debug benchmarks on the M4 iPad and M3 Pro Mac, a Mac Release comparison and a separate paired Wi-Fi regression. Reinstalled regular development builds. Reconnected both regular builds to the original shared room after a Wi-Fi address change.
+
+## 2026-12-27 · Feature · Render changed ink tiles and streamline Pencil input
+
+- Implemented P1-3 and P1-4 with [tiled rendering](apps/Shared/TiledInk.swift), [indexed selection](packages/DoodleKit/Sources/DoodleKit/InkGrid.swift), a [PencilKit working layer](apps/iPad/InkCanvas.swift) and [stroke-level undo](apps/Shared/InkEdit.swift). Fixed immediate erasing after switching tools.
+- Passed the Swift package, Mac host and iPad simulator suites. Rechecked the Mac suite and two affected simulator cases after adding index reuse.
+- Recorded synthetic physical iPad and Mac trials and the first-render tradeoff in [M5](docs/M5.md). Restored both regular development builds. The tester confirmed consistent final placement and erasure and reported a missing drag preview.
+
+## 2026-12-27 · Fix · Keep selected ink visible during iPad lasso moves
+
+- Updated the [iPad selection surface](apps/iPad/InkCanvas.swift) to move a cached ink preview with the outline, preserve underlying strokes and commit once on drop.
+- Added a [long-line movement test](tests/PadUI/EditorTests.swift). All seven simulator cases passed. Verified the preview against mid-drag captures and documented the check in [M5](docs/M5.md).
+- Verified signing, installed the regular development build on the physical iPad and confirmed both devices reconnected. The tester accepted live Apple Pencil dragging.

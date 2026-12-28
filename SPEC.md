@@ -6,7 +6,7 @@
 **Project name:** Doodle  
 **Recommended GitHub repository:** `doodle`  
 **Primary platforms:** iPadOS and macOS  
-**Status:** [Phase 0](docs/Phase0.md) complete. Phase 1 is underway with [M5 performance baselines and incremental ink](docs/M5.md).
+**Status:** [Phase 0](docs/Phase0.md) complete. Phase 1 is underway with [M5 ink performance, tiled rendering and selective undo](docs/M5.md).
 
 > An AI-native, local-first notebook where people and AI agents can read, write, and think together.
 

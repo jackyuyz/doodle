@@ -1,6 +1,6 @@
 # Doodle
 
-Phase 1 is underway. [M5](docs/M5.md) covers incremental ink edits, device measurements and remaining rendering limits. See the [benchmark guide](tools/phase1/README.md) to reproduce the results.
+Phase 1 is underway. [M5](docs/M5.md) covers incremental ink edits, tiled rendering, spatial selection, undo and device measurements. See the [benchmark guide](tools/phase1/README.md) to reproduce the results.
 
 Native iPad and Mac notebook experiment. See the [Phase 0 acceptance summary](docs/Phase0.md). [M1](docs/M1.md) covers local editing. [M2](docs/M2.md) covers live sync and offline merging for P0-3 and P0-4 of the [specification](SPEC.md). [M3](docs/M3.md) adds OpenAI key setup and selected-ink explanations for P0-5 and P0-6. [M4](docs/M4.md) adds anchored explanations and editable formulas for P0-7.
 

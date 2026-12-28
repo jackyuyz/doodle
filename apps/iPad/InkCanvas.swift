@@ -2,15 +2,53 @@ import DoodleKit
 import PencilKit
 import SwiftUI
 
+/// A large pen page only needs recent live strokes in PKCanvasView. Erasing
+/// still uses the entire native drawing so vector eraser semantics are unchanged.
+struct WritingSurface: View {
+    let editor: Editor
+    @State private var dense: Bool
+    @State private var presented: UUID?
+
+    private static var threshold: Int {
+        #if DEBUG
+        let env = ProcessInfo.processInfo.environment
+        if env["DOODLE_TEST_PAGE"] != nil, env["DOODLE_TEST_OVERLAY"] == "1" { return 1 }
+        #endif
+        return 2048
+    }
+
+    init(editor: Editor) {
+        self.editor = editor
+        _dense = State(initialValue: editor.strokeCount >= Self.threshold)
+    }
+
+    var body: some View {
+        let overlay = editor.tool == .pen && (editor.strokeActive ? dense : editor.strokeCount >= Self.threshold)
+        ZStack {
+            if overlay {
+                TiledInk(page: editor.page) { presented = $0 }
+            }
+            InkCanvas(editor: editor, overlay: overlay, presented: presented)
+                .id(overlay)
+        }
+        // Never replace the active pen surface while PencilKit is sampling.
+        .onChange(of: editor.strokeActive ? nil : editor.strokeCount, initial: true) { _, count in
+            if let count { dense = count >= Self.threshold }
+        }
+    }
+}
+
 struct InkCanvas: UIViewRepresentable {
     let editor: Editor
+    let overlay: Bool
+    let presented: UUID?
 
-    func makeCoordinator() -> Coordinator { Coordinator(editor) }
+    func makeCoordinator() -> Coordinator { Coordinator(editor, overlay: overlay) }
 
     func makeUIView(context: Context) -> PKCanvasView {
         // Establish the full tile area before assigning an existing drawing.
         let size = CGSize(width: Page.size.width, height: Page.size.height - Page.textHeight)
-        let view = PKCanvasView(frame: CGRect(origin: .zero, size: size))
+        let view = AttachedCanvas(frame: CGRect(origin: .zero, size: size))
         view.contentSize = size
         view.contentInsetAdjustmentBehavior = .never
         view.backgroundColor = .clear
@@ -21,16 +59,33 @@ struct InkCanvas: UIViewRepresentable {
         // 512-point tile blank on cold launch. Wait for the canvas to attach.
         let coordinator = context.coordinator
         view.delegate = coordinator
-        if editor.page.drawing.strokes.isEmpty {
+        if overlay || editor.strokeCount == 0 {
+            coordinator.displayed = editor.page.inkVersion
             coordinator.loaded = true
         } else {
             view.isUserInteractionEnabled = false
-            // A fully blank canvas may never send a rendering callback.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak view] in
-                if let view { coordinator.loadIfNeeded(view) }
+            // A newly mounted eraser must accept the first gesture, even when
+            // an empty native canvas never sends an initial render callback.
+            view.attached = { [weak coordinator] canvas in
+                coordinator?.loadIfNeeded(canvas)
             }
         }
         return view
+    }
+
+    private final class AttachedCanvas: PKCanvasView {
+        var attached: ((PKCanvasView) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil, attached != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil else { return }
+                self.layoutIfNeeded()
+                self.attached?(self)
+                self.attached = nil
+            }
+        }
     }
 
     static func dismantleUIView(_ view: PKCanvasView, coordinator: Coordinator) {
@@ -40,8 +95,18 @@ struct InkCanvas: UIViewRepresentable {
     func updateUIView(_ view: PKCanvasView, context: Context) {
         // Observe the page even during initial loading so the first subsequent
         // programmatic change (import, undo or move) reaches the canvas.
-        let drawing = editor.page.drawing
-        if context.coordinator.loaded, view.drawing != drawing { view.drawing = drawing }
+        let page = editor.page
+        let coordinator = context.coordinator
+        if overlay {
+            // Wait for the matching frame and the final pressure samples.
+            if !editor.strokeActive, coordinator.base != nil,
+               presented == page.inkVersion || coordinator.displayed != page.inkVersion {
+                coordinator.clearOverlay(view)
+            }
+        } else if coordinator.loaded, coordinator.displayed != page.inkVersion {
+            coordinator.displayed = page.inkVersion
+            view.drawing = page.drawing
+        }
         guard context.coordinator.activeTool != editor.tool else { return }
         context.coordinator.activeTool = editor.tool
         switch editor.tool {
@@ -55,28 +120,56 @@ struct InkCanvas: UIViewRepresentable {
         let editor: Editor
         var activeTool: Tool?
         var loaded = false
-        init(_ editor: Editor) { self.editor = editor }
+        var displayed: UUID?
+        let overlay: Bool
+        var base: PKDrawing?
+        init(_ editor: Editor, overlay: Bool) {
+            self.editor = editor
+            self.overlay = overlay
+        }
+
+        func clearOverlay(_ canvas: PKCanvasView) {
+            base = nil
+            displayed = editor.page.inkVersion
+            canvas.drawing = PKDrawing()
+        }
 
         func loadIfNeeded(_ canvas: PKCanvasView) {
             guard !loaded, canvas.delegate === self else { return }
             loaded = true
+            displayed = editor.page.inkVersion
             canvas.drawing = editor.page.drawing
             canvas.isUserInteractionEnabled = true
         }
 
         func canvasViewDidFinishRendering(_ canvasView: PKCanvasView) {
             #if PHASE0_BENCH
-            FrameProbe.shared.ready("ink", count: canvasView.drawing.strokes.count)
+            if !overlay { FrameProbe.shared.ready("ink", count: canvasView.drawing.strokes.count) }
             #endif
             guard !loaded else { return }
             DispatchQueue.main.async { self.loadIfNeeded(canvasView) }
         }
 
-        func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) { editor.beginStroke() }
+        func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+            if overlay && base != nil && displayed != editor.page.inkVersion { clearOverlay(canvasView) }
+            editor.beginStroke()
+        }
         func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) { editor.endStroke() }
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-            if loaded { editor.changeInk(canvasView.drawing) }
+            // A local edit is already on screen. Never reinstall a snapshot in
+            // response to a save, status change or a native Pencil callback.
+            guard loaded, canvasView.delegate === self else { return }
+            if overlay {
+                let live = canvasView.drawing
+                guard !live.strokes.isEmpty else { return }
+                if base == nil { base = editor.page.drawing }
+                guard let base else { return }
+                editor.changeInk(base.appending(live))
+            } else {
+                editor.changeInk(canvasView.drawing)
+            }
+            displayed = editor.page.inkVersion
         }
 
     }
@@ -151,37 +244,68 @@ struct PadViewport: UIViewControllerRepresentable {
     }
 }
 
-// Render from the committed drawing while selecting. A canvas may otherwise
-// reuse a stale tile when the same stroke UUID receives a new transform.
-struct SelectionSurface: View {
-    let editor: Editor
-    @State private var preview: UIImage?
+/// Prepare the moving ink and replacements for its original tiles once per
+/// selection. The renderer's committed cache stays intact for cancellation.
+private struct LiftedInk: Sendable {
+    let image: UIImage
+    let rect: CGRect
+    let origin: CGPoint
+    let background: [Int: CGImage]
+}
 
-    var body: some View {
-        let drawing = editor.page.drawing
-        ZStack {
-            if let preview { Image(uiImage: preview).resizable() }
-            LassoOverlay(editor: editor)
+private extension InkTileRenderer {
+    func lift(_ ids: Set<UUID>, from frame: Frame) throws -> LiftedInk? {
+        guard !ids.isEmpty, let grid = selectionGrid(for: frame.version) else { return nil }
+        let drawing = grid.selection(ids)
+        guard !drawing.strokes.isEmpty else { return nil }
+        let sheet = CGRect(x: 0, y: 0, width: Page.size.width, height: Page.size.height - Page.textHeight)
+        let rect = drawing.bounds.integral.insetBy(dx: -2, dy: -2).intersection(sheet)
+        guard !rect.isNull, !rect.isEmpty else { return nil }
+        let image = drawing.image(from: rect, scale: 2)
+        var background = frame.images
+        for cell in frame.images.keys {
+            try Task.checkCancellation()
+            let area = InkGrid.rect(cell).insetBy(dx: -InkGrid.bleed, dy: -InkGrid.bleed)
+            guard area.intersects(rect) else { continue }
+            let strokes = grid.tile(cell).strokes
+            let kept = strokes.filter { !ids.contains($0.id) }
+            guard kept.count != strokes.count else { continue }
+            if kept.isEmpty {
+                background[cell] = nil
+            } else {
+                guard let bitmap = PKDrawing(strokes: kept).image(from: area, scale: 2).cgImage else { return nil }
+                background[cell] = bitmap
+            }
         }
-        .task(id: drawing) {
-            let rect = CGRect(x: 0, y: 0, width: Page.size.width, height: Page.size.height - Page.textHeight)
-            preview = drawing.image(from: rect, scale: 2)
-        }
+        return LiftedInk(image: image, rect: rect, origin: drawing.bounds.origin, background: background)
     }
 }
 
-/// Native PKCanvasView selection can be dismissed by the system edit menu
-/// during zoom. Own the lasso state independently of first-responder changes.
-struct LassoOverlay: UIViewRepresentable {
+/// The outline and lifted ink share the same page coordinates and transaction.
+/// Keep the last preview until the committed tiles at the drop position arrive.
+struct SelectionSurface: UIViewRepresentable {
     let editor: Editor
     func makeUIView(context: Context) -> LassoView { LassoView(editor) }
     func updateUIView(_ view: LassoView, context: Context) {
-        view.updateSelection(editor.page.selection(editor.selected))
+        view.updateSelection(page: editor.page, ids: editor.selected)
+    }
+    static func dismantleUIView(_ view: LassoView, coordinator: ()) {
+        view.cancel()
     }
 
     final class LassoView: UIView, UIGestureRecognizerDelegate {
         let editor: Editor
+        private let renderer = InkTileRenderer()
+        private var renderTask: Task<Void, Never>?
+        private var committed: InkTileRenderer.Frame?
+        private var fallback: UIImage?
+        private var requestedVersion: UUID?
+        private var selection = Set<UUID>()
+        private var lifted: LiftedInk?
+        private let floating = CALayer()
         private let outline = CAShapeLayer()
+        private var translation: CGSize?
+        private var dragging = false
         private var region: CGRect = .null
         private var trace: UIBezierPath?
         private var origin = CGPoint.zero
@@ -189,6 +313,8 @@ struct LassoOverlay: UIViewRepresentable {
         init(_ editor: Editor) {
             self.editor = editor
             super.init(frame: .zero)
+            isOpaque = false
+            layer.addSublayer(floating)
             outline.strokeColor = UIColor.systemTeal.cgColor
             outline.fillColor = UIColor.systemTeal.withAlphaComponent(0.08).cgColor
             outline.lineDashPattern = [5, 4]
@@ -202,10 +328,91 @@ struct LassoOverlay: UIViewRepresentable {
         }
         @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-        func updateSelection(_ drawing: PKDrawing) {
-            guard trace == nil else { return }
-            region = drawing.strokes.isEmpty ? .null : drawing.bounds
-            showRegion(region)
+        func cancel() {
+            renderTask?.cancel()
+            if dragging || trace != nil { editor.endStroke() }
+        }
+
+        func updateSelection(page: Page, ids: Set<UUID>) {
+            guard page.inkVersion != requestedVersion || ids != selection else { return }
+            if ids != selection {
+                lifted = nil
+                translation = nil
+                displayInk()
+            }
+            requestedVersion = page.inkVersion
+            selection = ids
+            renderTask?.cancel()
+            region = ids.isEmpty ? .null : editor.inkGrid.selection(ids).bounds
+            if !dragging, translation != nil { translation = .zero }
+            if trace == nil && !dragging { showRegion(region) }
+            let current = committed
+            renderTask = Task { [weak self, renderer] in
+                do {
+                    let frame: InkTileRenderer.Frame
+                    if let current, current.version == page.inkVersion {
+                        frame = current
+                    } else {
+                        frame = try await renderer.render(page)
+                    }
+                    try Task.checkCancellation()
+                    if let grid = await renderer.selectionGrid(for: frame.version), !Task.isCancelled {
+                        self?.editor.reuseSelectionGrid(grid, version: frame.version)
+                    }
+                    let preview = try await renderer.lift(ids, from: frame)
+                    try Task.checkCancellation()
+                    guard let self else { return }
+                    let changed = committed?.version != frame.version
+                    fallback = nil
+                    committed = frame
+                    lifted = preview
+                    if !dragging { translation = nil }
+                    displayInk()
+                    if changed { setNeedsDisplay() }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled, let self else { return }
+                    fallback = page.drawing.image(from: bounds, scale: 2)
+                    committed = nil
+                    lifted = nil
+                    displayInk()
+                    setNeedsDisplay()
+                }
+            }
+        }
+
+        override func draw(_ rect: CGRect) {
+            guard let committed else {
+                fallback?.draw(in: bounds)
+                return
+            }
+            let tiles = translation == nil ? committed.images : lifted?.background ?? committed.images
+            guard let context = UIGraphicsGetCurrentContext() else { return }
+            for (cell, image) in tiles {
+                let area = InkGrid.rect(cell)
+                context.saveGState()
+                context.clip(to: area)
+                UIImage(cgImage: image).draw(in: area.insetBy(dx: -InkGrid.bleed, dy: -InkGrid.bleed))
+                context.restoreGState()
+            }
+        }
+
+        private func displayInk() {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            if let translation, let lifted {
+                if floating.contents == nil { setNeedsDisplay() }
+                floating.contents = lifted.image.cgImage
+                // A second drag can start before the previous drop finishes rendering.
+                floating.frame = lifted.rect.offsetBy(dx: region.minX - lifted.origin.x + translation.width,
+                                                      dy: region.minY - lifted.origin.y + translation.height)
+                if trace == nil { showRegion(region.offsetBy(dx: translation.width, dy: translation.height)) }
+            } else {
+                if floating.contents != nil { setNeedsDisplay() }
+                floating.contents = nil
+            }
         }
 
         private func showRegion(_ box: CGRect) {
@@ -213,7 +420,7 @@ struct LassoOverlay: UIViewRepresentable {
         }
 
         @objc private func pick(_ tap: UITapGestureRecognizer) {
-            if let id = editor.page.stroke(at: tap.location(in: self), radius: 9 / editor.zoom) {
+            if let id = editor.inkGrid.stroke(at: tap.location(in: self), radius: 9 / editor.zoom) {
                 editor.selected = [id]
             } else {
                 editor.selected.removeAll()
@@ -236,7 +443,10 @@ struct LassoOverlay: UIViewRepresentable {
                 if region.isNull || !region.insetBy(dx: -12, dy: -12).contains(origin) {
                     trace = UIBezierPath()
                     trace?.move(to: origin)
+                } else {
+                    dragging = true
                 }
+                fallthrough
             case .changed, .ended:
                 if let path = trace {
                     path.addLine(to: location)
@@ -244,21 +454,33 @@ struct LassoOverlay: UIViewRepresentable {
                     if pan.state == .ended {
                         path.close()
                         trace = nil
-                        editor.selected = editor.page.enclosed(by: path.cgPath)
-                        updateSelection(editor.page.selection(editor.selected))
+                        editor.selected = editor.inkGrid.enclosed(by: path.cgPath)
+                        updateSelection(page: editor.page, ids: editor.selected)
+                        showRegion(region)
                     }
                 } else if !region.isNull {
                     let x = max(-region.minX, min(delta.x, bounds.width - region.maxX))
                     let y = max(-region.minY, min(delta.y, bounds.height - region.maxY))
-                    showRegion(region.offsetBy(dx: x, dy: y))
+                    let delta = CGSize(width: x, height: y)
+                    translation = delta
+                    displayInk()
                     if pan.state == .ended {
-                        editor.changeInk(editor.page.moving(editor.selected, by: CGSize(width: x, height: y)))
+                        dragging = false
+                        if delta != .zero {
+                            editor.changeInk(editor.page.moving(selection, by: delta))
+                        } else {
+                            translation = nil
+                            displayInk()
+                        }
                     }
                 }
                 if pan.state == .ended { editor.endStroke() }
             default:
                 editor.endStroke()
                 trace = nil
+                dragging = false
+                translation = nil
+                displayInk()
                 showRegion(region)
             }
         }

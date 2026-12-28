@@ -14,6 +14,7 @@ def parse(path, count, dense):
     rows = [line.split() for line in path.read_text().splitlines() if line.strip()]
     if not rows or rows[0][0] != "start" or rows[-1][0] != "done":
         raise ValueError(f"{path}: incomplete run")
+    selection = any(row[0] == "selection" for row in rows)
     records = iter(rows[1:-1])
 
     def take(prefix, width):
@@ -49,6 +50,10 @@ def parse(path, count, dense):
             result.append(f"  {kind} (n={samples}) draft {distribution(draft)}, "
                           f"commit {distribution(commit)}, combined {distribution(total)}, "
                           f"receive {distribution(receive)}, payload bytes {distribution(payload)}")
+        if selection:
+            build, *durations = take(["selection", size], 25)
+            result.append(f"  grid build {build:.2f}, scan {distribution(durations[:12])}, "
+                          f"indexed {distribution(durations[12:])}")
     if next(records, None) is not None:
         raise ValueError(f"{path}: unexpected trailing data")
     return result

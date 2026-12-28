@@ -47,19 +47,51 @@ final class Editor {
     private(set) var ready = false
     private(set) var saving = false
     private(set) var failure: String?
-    var tool = Tool.pen
+    var tool = Tool.pen {
+        didSet {
+            if tool != .lasso {
+                cachedGrid = InkGrid()
+                gridVersion = nil
+            }
+        }
+    }
     var selected = Set<UUID>()
     var zoom = 1.0
     var showIDs = false
+    @ObservationIgnored private var cachedGrid = InkGrid()
+    @ObservationIgnored private var gridVersion: UUID?
+    func reuseSelectionGrid(_ index: InkGrid, version: UUID) {
+        guard version == page.inkVersion, tool == .lasso else { return }
+        cachedGrid = index
+        gridVersion = version
+    }
+
+    var inkGrid: InkGrid {
+        if gridVersion != page.inkVersion {
+            cachedGrid.update(page.drawing)
+            gridVersion = page.inkVersion
+        }
+        return cachedGrid
+    }
+
+    @ObservationIgnored private var countVersion: UUID?
+    @ObservationIgnored private var cachedCount = 0
+    var strokeCount: Int {
+        if countVersion != page.inkVersion {
+            cachedCount = page.drawing.strokes.count
+            countVersion = page.inkVersion
+        }
+        return cachedCount
+    }
     var strokeCountLabel: String {
         if !selected.isEmpty { return "\(selected.count) selected" }
-        let count = page.drawing.strokes.count
+        let count = strokeCount
         return count == 1 ? "1 stroke" : "\(count) strokes"
     }
 
     var selectionDetail: String {
         guard !selected.isEmpty else { return "" }
-        let strokes = page.selection(selected)
+        let strokes = inkGrid.selection(selected)
         return selected.map(\.uuidString).sorted().joined(separator: ",") + " @ " + String(Int(strokes.bounds.midX))
     }
 
@@ -68,13 +100,18 @@ final class Editor {
     private var dirty = false
     private var pendingRemote: Page?
     private enum Action {
-        case ink(InkEdit)
+        case ink(InkHistoryEntry)
         case annotation(AnnotationEdit)
+
+        @MainActor var ready: Bool {
+            if case let .ink(entry) = self { return entry.edit != nil }
+            return true
+        }
     }
     private var past = [Action]()
     private var future = [Action]()
-    var canUndo: Bool { !past.isEmpty && !saving }
-    var canRedo: Bool { !future.isEmpty && !saving }
+    var canUndo: Bool { past.last?.ready == true && !saving }
+    var canRedo: Bool { future.last?.ready == true && !saving }
     var openAnnotation: Annotation?
     private(set) var applying = false
     var blockedUndo = false
@@ -85,7 +122,7 @@ final class Editor {
     var syncStatus = "Local only"
     @ObservationIgnored private var connection: Task<Void, Never>?
     private var connectionID = UUID()
-    private var strokeActive = false
+    private(set) var strokeActive = false
     private var gestureEnd: Task<Void, Never>?
 
     func open() async {
@@ -134,6 +171,8 @@ final class Editor {
             pendingRemote = nil
             selected.removeAll()
             openAnnotation = nil
+            cachedGrid = InkGrid()
+            gridVersion = nil
             past.removeAll()
             future.removeAll()
             tool = .pen
@@ -225,7 +264,7 @@ final class Editor {
 
     func changeInk(_ next: PKDrawing) {
         guard next != page.drawing else { return }
-        record(.ink(InkEdit(before: page.drawing, after: next)))
+        record(.ink(InkHistoryEntry(before: page.drawing, after: next)))
         replaceInk(next)
     }
 
@@ -257,7 +296,8 @@ final class Editor {
     func replay(undo: Bool) async {
         guard !saving, let action = undo ? past.last : future.last else { return }
         switch action {
-        case .ink(let edit):
+        case .ink(let entry):
+            guard let edit = entry.edit else { return }
             guard let result = edit.applied(to: page.drawing, undo: undo) else { blockedUndo = true; return }
             replaceInk(result)
         case .annotation(let edit):
@@ -450,7 +490,7 @@ struct Notebook: View {
                 }
                 Button("Import Ink", systemImage: "square.and.arrow.down") { importing = true }
                 Button("Export Ink", systemImage: "square.and.arrow.up") { exporting = true }
-                    .disabled(editor.page.drawing.strokes.isEmpty)
+                    .disabled(editor.strokeCount == 0)
                 Button("Show Stroke IDs", systemImage: "list.number") { editor.showIDs = true }
             } label: { Image(systemName: "ellipsis.circle").font(.title2) }
             .accessibilityLabel("Page Options")
@@ -540,10 +580,10 @@ struct Sheet: View {
                 if editor.tool == .lasso {
                     SelectionSurface(editor: editor)
                 } else {
-                    InkCanvas(editor: editor)
+                    WritingSurface(editor: editor)
                 }
                 #else
-                InkPreview(drawing: editor.page.drawing)
+                TiledInk(page: editor.page, selectionEditor: editor.tool == .lasso ? editor : nil)
                 if editor.tool == .lasso { MacLasso(editor: editor) }
                 #endif
                 AnnotationLayer(editor: editor)
