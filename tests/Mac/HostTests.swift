@@ -885,3 +885,95 @@ import CryptoKit
     #expect(after.annotations[note.id] == note)
     #expect(after.drawing.strokes.map(\.id) == page.drawing.strokes.map(\.id))
 }
+
+@Test @MainActor func librarySwitchProtectsUnsavedInkAndRestoresSelection() async throws {
+    let route = LibraryLocation(root: URL.temporaryDirectory.appending(path: UUID().uuidString), pairing: nil)
+    let app = Editor()
+    await app.openLibrary(route)
+    let legacyID = app.page.id
+    app.changeInk(SampleInk.parabola())
+    for _ in 0..<200 where app.saving { try await Task.sleep(for: .milliseconds(10)) }
+    let original = app.page.drawing.strokes.map(\.id)
+    let page = UUID()
+    try await app.editLibrary(.newPage(id: page, book: Library.firstBook, name: "Next"))
+    app.beginStroke()
+    await app.navigate(to: page)
+    #expect(app.page.id == legacyID)
+    app.endStroke()
+    try await Task.sleep(for: .milliseconds(160))
+    app.selected = Set(original)
+    await app.navigate(to: page)
+    #expect(app.page.id == page && app.selected.isEmpty && app.page.drawing.strokes.isEmpty)
+    #expect(!app.canUndo && !app.canRedo)
+    app.setText("Second page")
+    for _ in 0..<200 where app.saving { try await Task.sleep(for: .milliseconds(10)) }
+    let reopened = Editor()
+    await reopened.openLibrary(route)
+    #expect(reopened.page.id == page && reopened.page.text == "Second page")
+    await reopened.navigate(to: Library.firstPage)
+    #expect(reopened.page.id == legacyID && reopened.page.text.isEmpty)
+    #expect(reopened.page.drawing.strokes.map(\.id) == original)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["DOODLE_M4_TEST_PAIR"] != nil))
+@MainActor func liveLibraryAndInactivePageSync() async throws {
+    let file = try #require(ProcessInfo.processInfo.environment["DOODLE_M4_TEST_PAIR"])
+    let pair = try Pairing(String(contentsOfFile: file, encoding: .utf8))
+    try #require(pair.host == "127.0.0.1")
+    let left = LibraryLocation(root: URL.temporaryDirectory.appending(path: UUID().uuidString), pairing: pair)
+    let right = LibraryLocation(root: URL.temporaryDirectory.appending(path: UUID().uuidString), pairing: pair)
+    let a = Editor(), b = Editor()
+    defer { a.stopSync(); b.stopSync() }
+    func waitFor(_ condition: () -> Bool) async throws {
+        for _ in 0..<300 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        throw SyncError.missingSequence
+    }
+    await a.openLibrary(left)
+    await b.openLibrary(right)
+    try await waitFor { a.syncStatus == "Synced" && b.syncStatus == "Synced" }
+    let book = UUID(), first = UUID(), second = UUID()
+    try await a.editLibrary(.newBook(id: book, firstPage: first, name: "Geometry"))
+    try await a.editLibrary(.newPage(id: second, book: book, name: "Circles"))
+    try await waitFor { b.library.visible(second) }
+    await a.navigate(to: first)
+    await b.navigate(to: second)
+    try await waitFor { a.syncStatus == "Synced" && b.syncStatus == "Synced" }
+    a.stopSync()
+    a.setText("Offline first page")
+    a.changeInk(SampleInk.parabola())
+    b.setText("Online second page")
+    try await waitFor { a.canNavigate && b.canNavigate }
+    let strokeIDs = Set(a.page.drawing.strokes.map(\.id))
+    let source = a.page.selection(strokeIDs)
+    let math = Annotation(pageID: first, source: source, kind: .formula, content: "y=x^2", model: "fixture")
+    try await a.apply(.insert(math, reviewed: source))
+    try #require(try PageStore.hasPending(at: left.url(first)))
+    await a.navigate(to: second)
+    try await waitFor { a.page.text == "Online second page" && a.syncStatus == "Synced" }
+    #expect(a.page.drawing.strokes.isEmpty && a.page.annotations.isEmpty)
+    #expect(try !PageStore.hasPending(at: left.url(first)))
+    await b.navigate(to: first)
+    try await waitFor { b.page.text == "Offline first page" && b.page.annotations[math.id] != nil }
+    #expect(Set(b.page.drawing.strokes.map(\.id)) == strokeIDs)
+    #expect(math.anchor(in: b.page) != nil)
+    try await a.editLibrary(.rename(first, "Lines"))
+    try await a.editLibrary(.move(second, by: -1))
+    try await waitFor { b.library.pages(in: book).map(\.name) == ["Circles", "Lines"] }
+    b.beginStroke()
+    try await a.editLibrary(.trash(book, true))
+    try await waitFor { !b.library.visible(first) }
+    #expect(b.pageVisible && !b.canNavigate)
+    b.changeInk(b.page.drawing.appending(SampleInk.parabola()))
+    let count = b.page.drawing.strokes.count
+    b.endStroke()
+    try await waitFor { !b.pageVisible }
+    try await a.editLibrary(.trash(book, false))
+    try await waitFor { b.pageVisible }
+    #expect(b.page.text == "Offline first page")
+    #expect(b.page.annotations[math.id]?.content == "y=x^2")
+    await a.navigate(to: first)
+    try await waitFor { a.page.drawing.strokes.count == count && a.syncStatus == "Synced" }
+}

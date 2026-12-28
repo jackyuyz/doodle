@@ -96,3 +96,10 @@
 - Added [verified SQLite backups](packages/DoodleKit/Sources/DoodleKit/Upgrade.swift) and a [Debug migration rehearsal](apps/Shared/DoodleApp.swift). Fixed compatibility with the first local-only databases after their Mac fixture exposed the missing receipts table.
 - Added [pending-send rollback coverage](packages/DoodleKit/Tests/DoodleKitTests/PageStoreTests.swift) and a [legacy PencilKit fixture check](tests/Mac/HostTests.swift). Passed 13 package integration tests, 25 Mac host tests and seven iPad simulator cases. The Mac suite also passed in Release with testability enabled for that build.
 - Rehearsed both page types on each device, launched the signed development builds, checked automatic shared-page checkpoints and received the tester’s confirmation after reopening. Recorded scope, evidence and rollback limitations in [M5](docs/M5.md).
+
+## 2026-12-28 · Feature · Manage notebooks and synchronize separate pages
+
+- Added a shared [library browser](apps/Shared/LibraryBrowser.swift), [catalog](packages/DoodleKit/Sources/DoodleKit/Library.swift) and [per-page storage](apps/Shared/LibraryLocation.swift) with device-local navigation, ordering and recoverable trash. Updated the specification and setup guide.
+- Extended the [development relay](services/sync-server/server.ts) and editor to sync the catalog and current page independently, send edits from inactive pages and preserve the original page.
+- Passed the TypeScript check, three relay tests, 15 package integration tests, 27 Mac host tests and eight iPad simulator cases. Rechecked the Mac suite and two simulator cases after protecting in-progress strokes.
+- Verified the relay backup and upgrade, installed the signed development builds on Mac and physical iPad, and recorded the tester’s confirmation of shared content on both devices. See [M6](docs/M6.md) for evidence and remaining manual checks.

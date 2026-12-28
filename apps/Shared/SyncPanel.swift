@@ -54,16 +54,16 @@ struct SyncPanel: View {
                     Text(editor.syncStatus).foregroundStyle(.secondary)
                     Button(editor.paused ? "Resume Sync" : "Work Offline") { editor.togglePause() }
                 }
-                Button(editor.shared ? "Open Local Page" : "Open Shared Page") {
+                Button(editor.shared ? "Open Local Library" : "Open Shared Library") {
                     Task {
                         await editor.switchPage(to: editor.shared ? nil : pairing)
                         dismiss()
                     }
-                }.buttonStyle(.borderedProminent).disabled(editor.saving || editor.failure != nil)
+                }.buttonStyle(.borderedProminent).disabled(!editor.canNavigate)
                 Divider()
             }
             Text("Connect to a Mac").font(.headline)
-            Text("Use the same private invitation on both devices. Only the shared page syncs. Your local page stays on this device.")
+            Text("Use the same private invitation on both devices. Notebooks in the shared library sync. Local notebooks stay on this device.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             SecureField("Pairing code", text: $invitation).textFieldStyle(.roundedBorder)
             if let error { Text(error).foregroundStyle(.red) }
@@ -72,7 +72,7 @@ struct SyncPanel: View {
                 Spacer()
                 Button("Connect") { connect(invitation) }
                     .disabled(invitation.isEmpty)
-            }.disabled(editor.saving || editor.failure != nil)
+            }.disabled(!editor.canNavigate)
         }
         .padding(24)
         .frame(idealWidth: 420, maxWidth: 480)

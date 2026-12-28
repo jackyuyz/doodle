@@ -65,6 +65,7 @@ final class Editor {
             try await Task.sleep(for: .seconds(6))
             guard ready, !saving, !dirty, !strokeActive, self.store === store else { return }
             try await store.checkpoint()
+            if self.store === store { try await catalogStore?.checkpoint() }
         } catch {
             // The journal already contains every edit. Retry on a later idle interval.
         }
@@ -144,45 +145,84 @@ final class Editor {
     var pairing: Pairing?
     var shared = false
     var paused = false
-    var syncStatus = "Local only"
+    private(set) var library = Library()
+    private(set) var currentID = Library.firstPage
+    private(set) var switching = false
+    private(set) var changingLibrary = false
+    private var location = LibraryLocation(root: Invitation.directory, pairing: nil)
+    private var catalogStore: PageStore?
+    private(set) var catalogRevision = 0
+    // A peer may trash this notebook while the Pencil is down. Keep the canvas
+    // mounted for its final samples and any local save or retry.
+    var pageVisible: Bool { strokeActive || saving || dirty || library.visible(currentID) }
+    var currentBook: UUID { library.items[currentID]?.book ?? Library.firstBook }
+    var pages: [Library.Item] { library.pages(in: currentBook) }
+    var currentIndex: Int? { pages.firstIndex { $0.id == currentID } }
+    var canNavigate: Bool { ready && !switching && !saving && !dirty && !strokeActive && !applying && !changingLibrary }
+
+    private enum Stream: Hashable { case page, catalog, otherPages }
+    private var states: [Stream: String] = [:]
+    var syncStatus: String {
+        if !shared { return "Local only" }
+        if paused { return "Paused" }
+        for value in ["Check connection", "Offline · retrying", "Connecting…", "Syncing…"] {
+            if states.values.contains(value) { return value }
+        }
+        return "Synced"
+    }
     @ObservationIgnored private var connection: Task<Void, Never>?
     private var connectionID = UUID()
     private(set) var strokeActive = false
     private var gestureEnd: Task<Void, Never>?
 
     func open() async {
-        guard !ready else { return }
-        var url = Invitation.directory.appending(path: "page.sqlite")
-        // Hosted Mac tests must stay isolated in both Debug and Release.
+        guard !ready, !switching else { return }
         #if os(macOS)
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
-            await load(URL.temporaryDirectory.appending(path: "host-\(UUID()).sqlite"), pairing: nil)
+            await openLibrary(LibraryLocation(root: URL.temporaryDirectory.appending(path: UUID().uuidString), pairing: nil))
             return
         }
         #endif
         #if DEBUG
         if let key = ProcessInfo.processInfo.environment["DOODLE_TEST_PAGE"], let id = UUID(uuidString: key) {
-            url = Invitation.directory.appending(path: "test-\(id).sqlite")
-            await load(url, pairing: nil)
+            await openLibrary(LibraryLocation(root: Invitation.directory.appending(path: "Tests/\(id)"), pairing: nil))
             return
         }
         #endif
         pairing = Invitation.load()
-        if let pairing, (UserDefaults.standard.object(forKey: "openSharedPage") as? Bool) ?? true {
-            await switchPage(to: pairing)
-        } else {
-            await load(url, pairing: nil)
-        }
+        let preferShared = UserDefaults.standard.object(forKey: "openSharedPage") as? Bool ?? true
+        await openLibrary(LibraryLocation(root: Invitation.directory, pairing: preferShared ? pairing : nil))
     }
 
     func switchPage(to pair: Pairing?) async {
-        guard !saving, !dirty else { return }
-        let name = pair.map { "shared-\($0.room.uuidString).sqlite" } ?? "page.sqlite"
-        await load(Invitation.directory.appending(path: name), pairing: pair)
+        guard canNavigate else { return }
+        await openLibrary(LibraryLocation(root: Invitation.directory, pairing: pair))
         if ready { UserDefaults.standard.set(shared, forKey: "openSharedPage") }
     }
 
-    private func load(_ url: URL, pairing pair: Pairing?) async {
+    func navigate(to id: UUID) async {
+        guard canNavigate, library.visible(id), id != currentID else { return }
+        await openLibrary(location, selecting: id)
+    }
+
+    func editLibrary(_ edit: Library.Edit) async throws {
+        guard canNavigate, let catalogStore else { throw PageError.staleEdit }
+        changingLibrary = true
+        defer { changingLibrary = false }
+        let result = try await catalogStore.editLibrary(edit)
+        acceptCatalog(result)
+    }
+
+    private func acceptCatalog(_ value: Page) {
+        guard value.revision >= catalogRevision else { return }
+        catalogRevision = value.revision
+        library = value.library
+    }
+
+    func openLibrary(_ next: LibraryLocation, selecting requestedID: UUID? = nil) async {
+        guard !switching, !dirty, !saving, !strokeActive else { return }
+        switching = true
+        defer { switching = false }
         stopSync()
         gestureEnd?.cancel()
         ready = false
@@ -190,13 +230,27 @@ final class Editor {
         await connection?.value
         failure = nil
         do {
+            let catalog = try await Task.detached {
+                try PageStore(url: next.catalog, room: next.catalogPair?.room)
+            }.value
+            let metadata = await catalog.load()
+            let last = UserDefaults.standard.string(forKey: next.resumeKey).flatMap(UUID.init(uuidString:))
+            let requested = requestedID ?? last ?? Library.firstPage
+            let id = metadata.library.visible(requested) ? requested : metadata.library.firstVisible ?? Library.firstPage
             openingInk = await Task.detached { () -> CGImage? in
-                guard let bytes = try? PageStore.preview(at: url, room: pair?.room),
+                guard metadata.library.visible(id),
+                      let bytes = try? PageStore.preview(at: next.url(id), room: next.channel(id)?.room),
                       let src = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
                 return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
             }.value
-            let db = try await Task.detached { try PageStore(url: url, room: pair?.room) }.value
+            let db = try await Task.detached { try next.open(id) }.value
             base = await db.load()
+            location = next
+            currentID = id
+            catalogStore = catalog
+            catalogRevision = metadata.revision
+            library = metadata.library
+            UserDefaults.standard.set(id.uuidString, forKey: next.resumeKey)
             page = base
             openingVersion = page.inkVersion
             #if os(iOS)
@@ -213,8 +267,8 @@ final class Editor {
             tool = .pen
             zoom = 1
             strokeActive = false
-            shared = pair != nil
-            if let pair { pairing = pair }
+            shared = next.pairing != nil
+            if let pair = next.pairing { pairing = pair }
             paused = shared && UserDefaults.standard.bool(forKey: "syncPaused")
             ready = true
             startSync()
@@ -236,31 +290,46 @@ final class Editor {
 
     func startSync() {
         stopSync()
-        guard shared, let pairing, let store else { syncStatus = "Local only"; return }
-        guard !paused else { syncStatus = "Paused"; return }
+        guard shared, !paused, let store, let catalogStore,
+              let channel = location.channel(currentID), let metadata = location.catalogPair else { return }
         let id = connectionID
-        syncStatus = "Connecting…"
-        let session = SyncSession(store: store, pairing: pairing) { [weak self] event in
-            await self?.handle(event, id: id)
+        states = [.page: "Connecting…", .catalog: "Connecting…", .otherPages: "Syncing…"]
+        let pages = library.items.values.filter { $0.book != nil && $0.id != currentID }.map(\.id)
+        let content = SyncSession(store: store, pairing: channel) { [weak self] event in
+            await self?.handle(event, stream: .page, id: id)
+        }
+        let catalog = SyncSession(store: catalogStore, pairing: metadata) { [weak self] event in
+            await self?.handle(event, stream: .catalog, id: id)
+        }
+        let notify: @Sendable (SyncEvent) async -> Void = { [weak self] event in
+            await self?.handle(event, stream: .otherPages, id: id)
         }
         let previous = connection
-        connection = Task {
+        connection = Task { [location] in
             await previous?.value
             guard !Task.isCancelled else { return }
-            await session.run()
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await content.run() }
+                group.addTask { await catalog.run() }
+                group.addTask {
+                    do { try await location.flush(pages, event: notify) }
+                    catch { if !Task.isCancelled { await notify(.rejected) } }
+                }
+            }
         }
     }
 
-    private func handle(_ event: SyncEvent, id: UUID) {
+    private func handle(_ event: SyncEvent, stream: Stream, id: UUID) {
         guard id == connectionID else { return }
         switch event {
-        case .connecting: syncStatus = "Connecting…"
-        case .offline: syncStatus = "Offline · retrying"
-        case .sending: syncStatus = "Syncing…"
-        case .synced: syncStatus = "Synced"
-        case .rejected: syncStatus = "Check connection"
+        case .connecting: states[stream] = "Connecting…"
+        case .offline: states[stream] = "Offline · retrying"
+        case .sending: states[stream] = "Syncing…"
+        case .synced: states[stream] = "Synced"
+        case .rejected: states[stream] = "Check connection"
         case .received(let update):
-            if update.revision > base.revision {
+            if stream == .catalog { acceptCatalog(update); return }
+            if stream == .page && update.id == page.id && update.revision > base.revision {
                 pendingRemote = update
                 applyRemoteIfIdle()
             }
@@ -292,13 +361,13 @@ final class Editor {
     }
 
     func setText(_ text: String) {
-        guard page.text != text else { return }
+        guard ready, !switching, page.text != text else { return }
         page.text = text
         save()
     }
 
     func changeInk(_ next: PKDrawing) {
-        guard next != page.drawing else { return }
+        guard ready, !switching, next != page.drawing else { return }
         record(.ink(InkHistoryEntry(before: page.drawing, after: next)))
         replaceInk(next)
     }
@@ -401,6 +470,7 @@ struct Notebook: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var editor = Editor()
     @State private var aiSettings = false
+    @State private var showLibrary = false
     @State private var snapshot: InkSnapshot?
     @State private var exporting = false
     @State private var importing = false
@@ -408,11 +478,19 @@ struct Notebook: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if editor.ready {
+            if editor.ready && !editor.pageVisible {
+                ContentUnavailableView {
+                    Label("No page selected", systemImage: "books.vertical")
+                } actions: {
+                    Button("Open Library") { showLibrary = true }
+                        .buttonStyle(.borderedProminent).accessibilityIdentifier("library")
+                    Button("Page Sync") { editor.showSync = true }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if editor.ready {
                 header
                 Divider()
                 #if os(iOS)
-                PadViewport(editor: editor)
+                PadViewport(editor: editor).id(editor.page.id)
                 #else
                 ScrollView([.vertical, .horizontal]) {
                     Sheet(editor: editor)
@@ -422,6 +500,7 @@ struct Notebook: View {
                         .frame(minWidth: 0, maxWidth: .infinity)
                 }
                 .defaultScrollAnchor(.top, for: .alignment)
+                .id(editor.page.id)
                 #endif
                 Divider()
                 footer
@@ -444,7 +523,7 @@ struct Notebook: View {
         .preferredColorScheme(.light)
         .tint(accent)
         .task { await editor.open() }
-        .task(id: editor.ready && !editor.saving && !editor.strokeActive ? editor.page.revision : nil) {
+        .task(id: editor.ready && !editor.saving && !editor.strokeActive ? [editor.page.revision, editor.catalogRevision] : nil) {
             await editor.checkpointIfIdle()
         }
         .onChange(of: editor.page.inkVersion) { _, _ in
@@ -454,6 +533,7 @@ struct Notebook: View {
             if phase == .active && editor.ready && editor.shared { editor.startSync() }
         }
         .sheet(item: $editor.openAnnotation) { note in AnnotationDetail(editor: editor, note: note) }
+        .sheet(isPresented: $showLibrary) { LibraryBrowser(editor: editor) }
         .sheet(isPresented: $aiSettings) { AISettings() }
         .sheet(item: $snapshot) { AskAI(snapshot: $0, editor: editor) }
         .sheet(isPresented: $editor.showSync) { SyncPanel(editor: editor) }
@@ -480,11 +560,25 @@ struct Notebook: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Image(systemName: "scribble.variable").font(.title2.bold()).foregroundStyle(accent)
-            ViewThatFits {
-                Text(editor.shared ? "Shared Page" : "Doodle").font(.system(size: 22, weight: .bold, design: .rounded))
-                EmptyView()
+            Button { showLibrary = true } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "books.vertical.fill").font(.title2).foregroundStyle(accent)
+                    ViewThatFits {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(editor.library.items[editor.currentBook]?.name ?? "Notebooks")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text(editor.library.items[editor.currentID]?.name ?? "Page")
+                                .font(.system(size: 17, weight: .semibold, design: .rounded))
+                                .accessibilityIdentifier("pageTitle")
+                        }.lineLimit(1).frame(minWidth: 75, maxWidth: 175, alignment: .leading)
+                        EmptyView()
+                    }
+                }.contentShape(Rectangle())
             }
+            .accessibilityLabel("Open Library").accessibilityIdentifier("library")
+            .accessibilityValue(editor.library.items[editor.currentID]?.name ?? "")
+            .keyboardShortcut("l", modifiers: [.command, .shift]).help("Open Library")
+            .disabled(!editor.canNavigate)
             Spacer()
             #if os(iOS)
             ForEach(Tool.allCases, id: \.self) { tool in
@@ -561,6 +655,12 @@ struct Notebook: View {
         }
     }
 
+    private func go(_ delta: Int) {
+        guard let index = editor.currentIndex, editor.pages.indices.contains(index + delta) else { return }
+        let id = editor.pages[index + delta].id
+        Task { await editor.navigate(to: id) }
+    }
+
     private var footer: some View {
         HStack(spacing: 10) {
             if let message = editor.failure {
@@ -569,16 +669,25 @@ struct Notebook: View {
             } else {
                 Label(editor.saving ? "Saving…" : "Saved locally",
                       systemImage: editor.saving ? "clock" : "checkmark.circle.fill")
-                    .foregroundStyle(accent).accessibilityIdentifier("saveState")
+                    .labelStyle(.titleAndIcon).foregroundStyle(accent).accessibilityIdentifier("saveState")
             }
             Spacer()
             Button(editor.shared ? editor.syncStatus : "Sync", systemImage: "arrow.triangle.2.circlepath") {
                 editor.showSync = true
             }
-            .foregroundStyle(accent).accessibilityIdentifier("sync")
+            .labelStyle(.titleAndIcon).foregroundStyle(accent).accessibilityIdentifier("sync")
             if !editor.page.pendingAssets.isEmpty { Text("Waiting for attachment…") }
             if !editor.page.hiddenConflicts.isEmpty { Text("Conflicting strokes hidden") }
             Spacer()
+            if let index = editor.currentIndex, editor.pages.count > 1 {
+                Button("Previous Page", systemImage: "chevron.left") { go(-1) }
+                    .disabled(index == 0 || !editor.canNavigate).accessibilityIdentifier("previousPage")
+                Text("\(index + 1) / \(editor.pages.count)").monospacedDigit()
+                    .accessibilityIdentifier("pagePosition")
+                Button("Next Page", systemImage: "chevron.right") { go(1) }
+                    .disabled(index + 1 >= editor.pages.count || !editor.canNavigate).accessibilityIdentifier("nextPage")
+                Spacer()
+            }
             Text(editor.strokeCountLabel)
                 .accessibilityIdentifier("inkCount")
                 .accessibilityValue(editor.selectionDetail)
@@ -590,7 +699,7 @@ struct Notebook: View {
             Button("Zoom In", systemImage: "plus") { editor.zoom = min(3, editor.zoom * 1.2) }
                 .labelStyle(.iconOnly)
         }
-        .buttonStyle(.plain).font(.callout.monospacedDigit())
+        .buttonStyle(.plain).font(.callout.monospacedDigit()).labelStyle(.iconOnly)
         .padding(.horizontal, 20).frame(height: 42).background(.white)
     }
 }
@@ -598,9 +707,12 @@ struct Notebook: View {
 struct Sheet: View {
     let editor: Editor
     var body: some View {
+        let pageID = editor.page.id
         VStack(spacing: 0) {
             ZStack(alignment: .topLeading) {
-                TextEditor(text: Binding(get: { editor.page.text }, set: editor.setText))
+                TextEditor(text: Binding(get: { editor.page.text }, set: { text in
+                    if editor.page.id == pageID { editor.setText(text) }
+                }))
                     .scrollContentBackground(.hidden)
                     .font(.system(size: 21))
                     .accessibilityLabel("Note text")

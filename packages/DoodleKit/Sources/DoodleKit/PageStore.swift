@@ -33,14 +33,14 @@ public actor PageStore {
         wake = signal
     }
 
-    public init(url: URL, room: UUID? = nil) throws {
+    public init(url: URL, room: UUID? = nil, localID: UUID? = nil) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let queue = try DatabaseQueue(path: url.path)
         try Upgrade.backupIfNeeded(queue, url: url)
-        try self.init(queue: queue, room: room)
+        try self.init(queue: queue, room: room, localID: localID)
     }
 
-    init(queue: DatabaseQueue, room: UUID?) throws {
+    init(queue: DatabaseQueue, room: UUID?, localID: UUID? = nil) throws {
         self.room = room
         let (doc, page, recovered, repair) = try queue.write { db -> (Document, Page, Int?, Bool) in
             try db.execute(sql: """
@@ -59,7 +59,7 @@ public actor PageStore {
             guard let first = try Row.fetchOne(db, sql: "SELECT revision, payload FROM commits ORDER BY revision LIMIT 1") else {
                 guard try Int.fetchOne(db, sql: "SELECT count(*) FROM history_blocks") == 0,
                       try Int.fetchOne(db, sql: "SELECT count(*) FROM recovery") == 0 else { throw PageError.invalidDocument }
-                var page = Page(id: room ?? UUID())
+                var page = Page(id: room ?? localID ?? UUID())
                 let doc = Document()
                 // Both clients must share the exact initial Automerge objects.
                 // Never reuse the bootstrap actor for real edits.
@@ -89,7 +89,7 @@ public actor PageStore {
             let repair = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM recovery)") ?? false
             return (doc, try Self.decode(doc, revision: revision), nil, repair)
         }
-        if let room, room != page.id { throw PageError.invalidDocument }
+        if let room = room ?? localID, room != page.id { throw PageError.invalidDocument }
         self.recoveredRevision = recovered
         self.repairNeeded = repair
         self.queue = queue
@@ -222,6 +222,14 @@ public actor PageStore {
         if let native, seen.count != native.count { throw PageError.invalidDocument }
         var result = Page(id: id, drawing: PKDrawing(strokes: strokes), text: try doc.text(obj: fields.text), revision: revision)
         result.frontier = doc.heads().raw()
+        var metadata = [String: String]()
+        for key in doc.keys(obj: .ROOT) where key.hasPrefix("library:") {
+            guard case let .Scalar(.String(value)) = try doc.get(obj: .ROOT, key: key) else {
+                throw PageError.invalidDocument
+            }
+            metadata[String(key.dropFirst(8))] = value
+        }
+        if !metadata.isEmpty { result.library = try Library(fields: metadata) }
         for key in doc.keys(obj: .ROOT) where key.hasPrefix("ai:") {
             guard let note = try note(key, in: doc, pageID: id) else { throw PageError.invalidDocument }
             result.annotations[note.id] = note
@@ -310,6 +318,42 @@ public actor PageStore {
         } catch {
             document = try document.forkAt(heads: heads)
             throw error
+        }
+    }
+
+    /// Metadata commits have a separate store, journal and sync cursor.
+    public func editLibrary(_ edit: Library.Edit) throws -> Page {
+        var next = page
+        let writes = try next.library.apply(edit)
+        guard !writes.isEmpty else { return page }
+        let heads = document.heads()
+        let op = UUID().uuidString
+        do {
+            for (key, value) in writes {
+                try document.put(obj: .ROOT, key: "library:" + key, value: .String(value))
+            }
+            document.commitWith(message: op)
+            let changes = try document.encodeChangesSince(heads: heads)
+            next.revision += 1
+            next.frontier = document.heads().raw()
+            try persist(operation: op, payload: changes, revision: next.revision)
+            page = next
+            return page
+        } catch {
+            document = try document.forkAt(heads: heads)
+            throw error
+        }
+    }
+
+    public static func hasPending(at url: URL) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        var config = Configuration()
+        config.readonly = true
+        return try DatabaseQueue(path: url.path, configuration: config).read { db in
+            try Bool.fetchOne(db, sql: """
+                SELECT EXISTS(SELECT 1 FROM commits c WHERE revision > 0
+                AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.operation = c.operation))
+                """) ?? false
         }
     }
 

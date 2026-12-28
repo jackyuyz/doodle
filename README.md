@@ -1,6 +1,6 @@
 # Doodle
 
-Phase 1 is underway. [M5](docs/M5.md) covers incremental ink edits, tiled rendering, spatial selection, undo, checkpoint recovery and device measurements. See the [benchmark guide](tools/phase1/README.md) to reproduce the results.
+Phase 1 is underway. [M6](docs/M6.md) adds notebook management and separate pages. [M5](docs/M5.md) covers incremental ink edits, tiled rendering, spatial selection, undo, checkpoint recovery and device measurements. See the [benchmark guide](tools/phase1/README.md) to reproduce the results.
 
 Native iPad and Mac notebook experiment. See the [Phase 0 acceptance summary](docs/Phase0.md). [M1](docs/M1.md) covers local editing. [M2](docs/M2.md) covers live sync and offline merging for P0-3 and P0-4 of the [specification](SPEC.md). [M3](docs/M3.md) adds OpenAI key setup and selected-ink explanations for P0-5 and P0-6. [M4](docs/M4.md) adds anchored explanations and editable formulas for P0-7.
 
@@ -10,11 +10,12 @@ Open `Doodle.xcodeproj` in Xcode 27.3 and select **DoodlePad** (iPadOS 27+) or *
 
 - Type in the top block. On iPad, write below it with a Pencil or finger, pan with two fingers and pinch to zoom. Use the lasso, whole-stroke eraser and ink undo/redo. The zoom percentage resets to 100%.
 - The page menu includes a synthetic parabola, stroke IDs and native ink file transfer. Export a drawing on one device and import it on the other to append the ink. The ink file omits text, AI notes and history. Mac displays ink and supports typed edits.
-- Wait for **Saved locally** before terminating. Each app keeps its own local page. Pairing opens a separate shared page. Neither path requires an OpenAI key.
+- Open the library from the notebook title at the top left. Choose **New Notebook** or **New Page**. Use the row menu to rename, reorder or move an item to **Trash**. Use **Restore** there to bring it back. The footer arrows turn pages.
+- Wait for **Saved locally** before terminating. Each device keeps its own local library. Pairing opens a separate shared library. Neither path requires an OpenAI key.
 
 **Local database compatibility.** Before opening a legacy journal, Doodle creates a verified copy under `Application Support/Doodle/Backups/Before-P1-5/` inside the app container. Once history is compressed, earlier development builds cannot open the upgraded database. Keep the backup and preserve any newer edits before a downgrade. The sync protocol is unchanged. See [device migration and rollback](docs/M5.md#device-migration-checks).
 
-## Sync a page over Wi-Fi
+## Sync a library over Wi-Fi
 
 Use a trusted private network, Node.js 22.18+ and OpenSSL with `-addext` support on the Mac. Start the development relay from the repository root.
 
@@ -24,12 +25,12 @@ npm --prefix services/sync-server run lan
 ```
 
 1. Keep the Mac awake and the relay running. It binds to the private IPv4 address of the default interface. For a VPN, set `DOODLE_HOST` to the Mac's Wi-Fi IPv4 address.
-2. Use Finder’s **Go to Folder** to open `~/Library/Application Support/DoodleSync`. Transfer **Doodle.doodlepair** privately to the iPad. Anyone with this file can read and edit the shared notebook. Keep the whole directory private.
-3. On each device, choose **Sync → Import Invitation…** and select that file. Alternatively paste its contents into **Pairing code** and choose **Connect**. Allow local network access. Both devices should show **Shared Page** and **Synced**.
-4. Write on the iPad and type on the Mac. **Saved locally** confirms local storage. **Synced** means the relay acknowledged the changes. Other devices catch up when connected. **Page Sync → Open Local Page** returns to your previous note.
+2. Use Finder’s **Go to Folder** to open `~/Library/Application Support/DoodleSync`. Transfer **Doodle.doodlepair** privately to the iPad. Anyone with this file can read and edit the entire shared library. Keep the whole directory private.
+3. On each device, choose **Sync → Import Invitation…** and select that file. Alternatively paste its contents into **Pairing code** and choose **Connect**. Allow local network access. Verify **Synced** and open the title to check for **Shared Library**.
+4. Open the same page on both devices. Write on the iPad and type on the Mac. **Saved locally** confirms local storage. **Synced** means the relay acknowledged the changes. Other pages fetch remote content when opened. **Page Sync → Open Local Library** returns to your private notes.
 5. A lost connection retries automatically. For a deliberate pause choose **Work Offline**, then **Resume Sync**. A pause survives relaunch. Restart the relay with the same command and directory. If the IP address changes, import the updated invitation on both devices.
 
-Use only synthetic notes for this Phase 0 experiment. See [M2](docs/M2.md) for limits, conflict cases and the physical-device checks.
+Use synthetic notes for this development experiment. Upgrade the relay and both apps together for [multi-page sync](docs/M6.md). The original page retains its journal and sync history. See [M2](docs/M2.md) for the original pairing checks.
 
 ## Interactive Mac builds
 
@@ -70,7 +71,7 @@ xcodebuild -project Doodle.xcodeproj -scheme DoodleMac -destination 'platform=ma
 xcodebuild -project Doodle.xcodeproj -scheme DoodlePad -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -parallel-testing-enabled NO test
 ```
 
-With relay dependencies installed, use `sh tools/test-annotations.sh` for the Mac host suite including a live two-client AI note sync check on a separate loopback service.
+With relay dependencies installed, use `sh tools/test-annotations.sh` for the Mac host suite including live two-client AI note and library sync checks on a separate loopback service.
 
 Run the server checks and the full Swift package suite with an isolated loopback relay. The script stops and restarts its own relay during the test. The regular Swift package command skips the live test.
 

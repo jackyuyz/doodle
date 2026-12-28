@@ -17,6 +17,7 @@ public struct Page: Sendable {
     public internal(set) var annotations: [UUID: Annotation] = [:]
     public internal(set) var pendingAssets = Set<String>()
     public internal(set) var hiddenConflicts = Set<UUID>()
+    public internal(set) var library = Library()
     var frontier = Data()
 
     public init(id: UUID = UUID(), drawing: PKDrawing = .init(), text: String = "", revision: Int = 0) {

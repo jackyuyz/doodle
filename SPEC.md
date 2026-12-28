@@ -6,7 +6,7 @@
 **Project name:** Doodle  
 **Recommended GitHub repository:** `doodle`  
 **Primary platforms:** iPadOS and macOS  
-**Status:** [Phase 0](docs/Phase0.md) complete. Phase 1 is underway with [M5 ink performance, tiled rendering, selective undo and local recovery](docs/M5.md).
+**Status:** [Phase 0](docs/Phase0.md) complete. Phase 1 is underway with [M5 ink performance and local recovery](docs/M5.md) and [M6 notebook management and multi-page sync](docs/M6.md).
 
 > An AI-native, local-first notebook where people and AI agents can read, write, and think together.
 
@@ -627,6 +627,8 @@ Use macOS/Xcode CI for native compilation and XCTest; run Linux/Node/Python serv
 ### Phase 1 — First usable AI notebook
 
 Deliver the release scope and workflow in Section 2.0. Expand the proven single page to notebook management, multi-page PDF backgrounds, basic tools, recovery, authenticated device sync and PDF export. Ship selection-based OpenAI BYOK on both clients, including editable formulas, anchored explanations and reversible insertion. Verify privacy and credential handling before distribution. Repeat the Phase 0 checks with real notebook workflows and the large PDF fixture.
+
+[M6](docs/M6.md) covers notebook and page creation, naming, reopening, ordering, navigation and recoverable deletion. Keep each library’s catalog separate from individual page documents. Preserve the original page, keep the last page choice local to each device and deliver pending edits after a page switch. The shared catalog and open page sync live. Fetch other pages on demand and make previously downloaded content available offline. PDF backgrounds and export remain separate Phase 1 work.
 
 ### Phase 2 — AI-native note-taking
 - Semantic Ink Engine, selective recognition, full-text search and optional natural circle gestures.

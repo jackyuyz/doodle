@@ -10,6 +10,20 @@ public struct Pairing: Sendable {
     let pin: String
     let token: String
 
+    /// Only scope an authenticated base pairing. Older relays reject this URL
+    /// before any page operation can enter the legacy channel.
+    public func channel(_ id: UUID) -> Pairing {
+        Pairing(base: self, id: id)
+    }
+
+    private init(base: Pairing, id: UUID) {
+        host = base.host
+        address = base.address.appending(path: id.uuidString)
+        room = id
+        pin = base.pin
+        token = base.token
+    }
+
     public init(_ invitation: String) throws {
         let fields = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
             .components(separatedBy: "|")
@@ -81,7 +95,7 @@ public struct SyncSession: Sendable {
         self.event = event
     }
 
-    public func run() async {
+    public func run(untilSynced: Bool = false) async {
         // A previous task may have persisted an event just as it was cancelled.
         let latest = await store.load()
         guard latest.id == pairing.room else { await event(.rejected); return }
@@ -89,7 +103,10 @@ public struct SyncSession: Sendable {
         var delay = 1
         while !Task.isCancelled {
             await event(.connecting)
-            do { try await connect() }
+            do {
+                try await connect(untilSynced: untilSynced)
+                if untilSynced { return }
+            }
             catch is SyncError { await event(.rejected); return }
             catch {
                 guard !Task.isCancelled else { return }
@@ -100,7 +117,7 @@ public struct SyncSession: Sendable {
         }
     }
 
-    private func connect() async throws {
+    private func connect(untilSynced: Bool) async throws {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 12
         config.httpShouldSetCookies = false
@@ -147,6 +164,7 @@ public struct SyncSession: Sendable {
                         guard let packet = try await store.pending(limit: 1).first else {
                             lastSent = nil
                             await event(.synced)
+                            if untilSynced { return }
                             continue
                         }
                         guard lastSent != packet.operation else { continue }

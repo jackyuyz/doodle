@@ -377,3 +377,74 @@ import XCTest
         XCTAssertEqual(count.value as? String, after)
     }
 }
+
+extension EditorTests {
+    func testNotebookPages() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DOODLE_TEST_PAGE"] = UUID().uuidString
+        app.launch()
+        let library = app.buttons["library"]
+        let text = app.textViews.firstMatch
+        func tap(_ id: String) {
+            let button = app.buttons[id].firstMatch
+            if !button.exists { XCTAssertTrue(button.waitForExistence(timeout: 6), id) }
+            if !button.isEnabled { XCTAssertTrue(button.wait(for: \.isEnabled, toEqual: true, timeout: 5), id) }
+            button.tap()
+        }
+        func create(_ type: String, _ name: String) {
+            tap("library")
+            tap(type)
+            let field = app.textFields["libraryName"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.tap()
+            field.typeText(name)
+            tap("saveLibraryName")
+            XCTAssertTrue(app.buttons["closeLibrary"].waitForNonExistence(timeout: 6))
+        }
+        func checkTitle(_ name: String) {
+            XCTAssertTrue(library.waitForExistence(timeout: 10))
+            let title = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", name), object: library)
+            XCTAssertEqual(XCTWaiter.wait(for: [title], timeout: 6), .completed, "Expected \(name), got \(library.value ?? "nil")")
+        }
+        checkTitle("Page 1")
+        create("newNotebook", "Algebra")
+        checkTitle("Page 1")
+        text.tap()
+        text.typeText("First page")
+        create("newPage", "Functions")
+        checkTitle("Functions")
+        XCTAssertNotEqual(text.value as? String, "First page")
+        text.tap()
+        text.typeText("Second page")
+        tap("previousPage")
+        checkTitle("Page 1")
+        XCTAssertEqual(text.value as? String, "First page")
+        tap("nextPage")
+        checkTitle("Functions")
+        XCTAssertEqual(text.value as? String, "Second page")
+        app.terminate()
+        app.launch()
+        checkTitle("Functions")
+        XCTAssertEqual(text.value as? String, "Second page")
+        tap("library")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Notebook library"
+        shot.lifetime = .keepAlways
+        add(shot)
+        tap("Options for Functions")
+        tap("Move Up")
+        tap("closeLibrary")
+        tap("nextPage")
+        checkTitle("Page 1")
+        tap("library")
+        tap("Options for Functions")
+        tap("Move to Trash")
+        tap("Move to Trash")
+        tap("libraryTrash")
+        tap("Restore Functions")
+        tap("Functions")
+        checkTitle("Functions")
+        XCTAssertEqual(text.value as? String, "Second page")
+    }
+}
