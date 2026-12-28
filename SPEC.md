@@ -6,7 +6,7 @@
 **Project name:** Doodle  
 **Recommended GitHub repository:** `doodle`  
 **Primary platforms:** iPadOS and macOS  
-**Status:** [Phase 0](docs/Phase0.md) complete. Phase 1 is underway with [M5 ink performance, tiled rendering and selective undo](docs/M5.md).
+**Status:** [Phase 0](docs/Phase0.md) complete. Phase 1 is underway with [M5 ink performance, tiled rendering, selective undo and local recovery](docs/M5.md).
 
 > An AI-native, local-first notebook where people and AI agents can read, write, and think together.
 
@@ -474,6 +474,7 @@ CloudKit/iCloud can be evaluated for backup or ecosystem integrations; do not re
 - Keep cursors, selection presence and in-progress sketch previews ephemeral, not permanent history.
 - Use durable local outbox, acknowledgements/idempotency, reconnection and change deduplication.
 - Persist snapshots and compact history according to retention rules while preserving supported undo/history and compatibility with offline clients.
+- [P1-5](docs/M5.md#p1-5--recovery-and-history-compression) keeps a disposable local checkpoint, a revision-matched ink preview and a losslessly packed replay journal. Unacknowledged sync packets must remain available in their original form. A checkpoint failure must leave committed edits recoverable. Before changing a legacy database, create and verify a [local backup](docs/M5.md#device-migration-checks) of its journal and any sync receipts. The local packed format requires an updated reader. The relay and wire format stay unchanged.
 
 ### 7.3 Conflict handling
 

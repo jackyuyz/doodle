@@ -1,6 +1,6 @@
 # Doodle
 
-Phase 1 is underway. [M5](docs/M5.md) covers incremental ink edits, tiled rendering, spatial selection, undo and device measurements. See the [benchmark guide](tools/phase1/README.md) to reproduce the results.
+Phase 1 is underway. [M5](docs/M5.md) covers incremental ink edits, tiled rendering, spatial selection, undo, checkpoint recovery and device measurements. See the [benchmark guide](tools/phase1/README.md) to reproduce the results.
 
 Native iPad and Mac notebook experiment. See the [Phase 0 acceptance summary](docs/Phase0.md). [M1](docs/M1.md) covers local editing. [M2](docs/M2.md) covers live sync and offline merging for P0-3 and P0-4 of the [specification](SPEC.md). [M3](docs/M3.md) adds OpenAI key setup and selected-ink explanations for P0-5 and P0-6. [M4](docs/M4.md) adds anchored explanations and editable formulas for P0-7.
 
@@ -11,6 +11,8 @@ Open `Doodle.xcodeproj` in Xcode 27.3 and select **DoodlePad** (iPadOS 27+) or *
 - Type in the top block. On iPad, write below it with a Pencil or finger, pan with two fingers and pinch to zoom. Use the lasso, whole-stroke eraser and ink undo/redo. The zoom percentage resets to 100%.
 - The page menu includes a synthetic parabola, stroke IDs and native ink file transfer. Export a drawing on one device and import it on the other to append the ink. The ink file omits text, AI notes and history. Mac displays ink and supports typed edits.
 - Wait for **Saved locally** before terminating. Each app keeps its own local page. Pairing opens a separate shared page. Neither path requires an OpenAI key.
+
+**Local database compatibility.** Before opening a legacy journal, Doodle creates a verified copy under `Application Support/Doodle/Backups/Before-P1-5/` inside the app container. Once history is compressed, earlier development builds cannot open the upgraded database. Keep the backup and preserve any newer edits before a downgrade. The sync protocol is unchanged. See [device migration and rollback](docs/M5.md#device-migration-checks).
 
 ## Sync a page over Wi-Fi
 

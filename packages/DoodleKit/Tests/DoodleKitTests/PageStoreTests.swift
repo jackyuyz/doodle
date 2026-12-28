@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import PencilKit
 import Testing
 @testable import DoodleKit
@@ -61,4 +62,146 @@ private func database() -> URL {
     #expect(try await store.pending().isEmpty)
     let restored = try await PageStore(url: url).load()
     #expect(restored.annotations.isEmpty && restored.revision == base.revision)
+}
+
+@Test func recoveryReplaysTailAndFallsBackToPackedHistory() async throws {
+    let url = database()
+    let store = try PageStore(url: url)
+    var p = await store.load()
+    for i in 1...40 {
+        p.text += " \(i)"
+        p.revision = try await store.commit(p)
+    }
+    try await store.checkpoint()
+    let db = try DatabaseQueue(path: url.path)
+    let packed = try await db.read { try Int.fetchOne($0, sql: "SELECT max(last) FROM history_blocks") }
+    #expect(packed == 40)
+    p.text += " tail"
+    p.revision = try await store.commit(p)
+    let reopened = try PageStore(url: url)
+    #expect(reopened.recoveredRevision == 40)
+    #expect(await reopened.load().text == p.text)
+    try await db.write { try $0.execute(sql: "UPDATE recovery SET document = x'00'") }
+    let fallback = try PageStore(url: url)
+    #expect(fallback.recoveredRevision == nil)
+    #expect(await fallback.load().text == p.text)
+    #expect(await fallback.load().frontier == (await store.load()).frontier)
+    try await fallback.checkpoint()
+    #expect(try PageStore(url: url).recoveredRevision == 41)
+}
+
+@Test func checkpointPreservesOfflineQueueAndDuplicateValidation() async throws {
+    let room = UUID()
+    let url = database()
+    let a = try PageStore(url: url, room: room)
+    let b = try PageStore(url: database(), room: room)
+    var p = await a.load()
+    for i in 1...35 {
+        p.text += " \(i)"
+        p.revision = try await a.commit(p)
+        if i < 35 {
+            let packet = try #require(try await a.pending().first)
+            try await a.receive(packet, sequence: i)
+            try await b.receive(packet, sequence: i)
+        }
+    }
+    let queued = try #require(try await a.pending().first)
+    try await a.checkpoint()
+    let restored = try PageStore(url: url, room: room)
+    #expect(try await restored.pending() == [queued])
+    #expect(try await restored.cursor() == 34)
+    var other = await b.load()
+    other.text = "peer" + other.text
+    try await b.commit(other)
+    let peer = try #require(try await b.pending().first)
+    for store in [restored, b] {
+        try await store.receive(queued, sequence: 35)
+        try await store.receive(peer, sequence: 36)
+    }
+    try await restored.checkpoint(force: true)
+    let final = try PageStore(url: url, room: room)
+    #expect(try await final.receive(queued, sequence: 35) == nil)
+    let mismatch = ChangePacket(operation: queued.operation, payload: peer.payload)
+    await #expect(throws: SyncError.operationMismatch) { try await final.receive(mismatch, sequence: 35) }
+    #expect(try await final.cursor() == 36)
+    #expect(try await final.pending().isEmpty)
+    #expect(await final.load().text == "peer" + p.text)
+    #expect(await final.load().frontier == (await b.load()).frontier)
+}
+
+@Test func interruptedCompactionRollsBackSnapshotAndPayloads() async throws {
+    let url = database()
+    let store = try PageStore(url: url)
+    var p = await store.load()
+    for i in 1...36 {
+        p.text += " \(i)"
+        p.revision = try await store.commit(p)
+    }
+    let db = try DatabaseQueue(path: url.path)
+    try await db.write { db in
+        try db.execute(sql: """
+            CREATE TRIGGER fail_pack BEFORE UPDATE OF payload ON commits WHEN OLD.revision = 9
+            BEGIN SELECT RAISE(ABORT, 'simulated interruption'); END
+            """)
+    }
+    await #expect(throws: (any Error).self) { try await store.checkpoint() }
+    let reopened = try PageStore(url: url)
+    #expect(reopened.recoveredRevision == nil)
+    #expect(await reopened.load().text == p.text)
+    let count = try await db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM history_blocks") }
+    #expect(count == 0)
+    p.text += " saved after rollback"
+    try await reopened.commit(p)
+    #expect(try await PageStore(url: url).load().text == p.text)
+}
+
+@Test func legacyBackupRestoresPendingAndAcknowledgedOperations() async throws {
+    let room = UUID()
+    let seedURL = database()
+    let seed = try PageStore(url: seedURL, room: room)
+    var p = await seed.load()
+    p.text = "first"
+    p.revision = try await seed.commit(p)
+    let first = try #require(try await seed.pending().first)
+    try await seed.receive(first, sequence: 1)
+    p.text += " offline"
+    p.revision = try await seed.commit(p)
+    let second = try #require(try await seed.pending().first)
+
+    let url = database()
+    let old = try DatabaseQueue(path: url.path)
+    try await old.write { db in
+        try db.execute(sql: """
+            CREATE TABLE commits(revision INTEGER PRIMARY KEY, operation TEXT UNIQUE NOT NULL, payload BLOB NOT NULL);
+            CREATE TABLE receipts(sequence INTEGER PRIMARY KEY, operation TEXT UNIQUE NOT NULL);
+            """)
+    }
+    let seedReader = try DatabaseQueue(path: seedURL.path)
+    let original = try #require(try await seedReader.read {
+        try Data.fetchOne($0, sql: "SELECT payload FROM commits WHERE revision = 0")
+    })
+    try await old.write { db in
+        try db.execute(sql: "INSERT INTO commits VALUES(0, ?, ?)", arguments: [UUID().uuidString, original])
+        try db.execute(sql: "INSERT INTO commits VALUES(1, ?, ?)", arguments: [first.operation, first.payload])
+        try db.execute(sql: "INSERT INTO commits VALUES(2, ?, ?)", arguments: [second.operation, second.payload])
+        try db.execute(sql: "INSERT INTO receipts VALUES(1, ?)", arguments: [first.operation])
+    }
+    let backup = try #require(try Upgrade.backupIfNeeded(old, url: url))
+    #expect(try Upgrade.backupIfNeeded(old, url: url) == backup)
+    #if DEBUG
+    let rehearsal = try await PageStore.rehearseUpgrade(at: url, room: room)
+    #expect(rehearsal.contains("cursor=1 pending=1 checkpoint=2"))
+    #endif
+    #expect(try await old.read { try !$0.tableExists("history_blocks") })
+    let upgraded = try PageStore(url: url, room: room)
+    try await upgraded.checkpoint(force: true)
+    #expect(try await upgraded.pending() == [second])
+    let originalCopy = try DatabaseQueue(path: backup.path)
+    #expect(try await originalCopy.read { try !$0.tableExists("recovery") })
+    let restored = try DatabaseQueue()
+    try originalCopy.backup(to: restored)
+    let rollback = try PageStore(queue: restored, room: room)
+    #expect(await rollback.load().text == p.text)
+    #expect(try await rollback.pending() == [second])
+    #expect(try await rollback.cursor() == 1)
 }

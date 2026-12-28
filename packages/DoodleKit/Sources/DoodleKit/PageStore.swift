@@ -22,6 +22,9 @@ public actor PageStore {
     private var document: Document
     private var page: Page
     private var index: InkIndex
+    /// Checkpoint used at open, before replaying any subsequent edits.
+    public nonisolated let recoveredRevision: Int?
+    private var repairNeeded: Bool
 
     private let room: UUID?
     private var wake: AsyncStream<Void>.Continuation?
@@ -31,10 +34,15 @@ public actor PageStore {
     }
 
     public init(url: URL, room: UUID? = nil) throws {
-        self.room = room
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let queue = try DatabaseQueue(path: url.path)
-        let (doc, page) = try queue.write { db -> (Document, Page) in
+        try Upgrade.backupIfNeeded(queue, url: url)
+        try self.init(queue: queue, room: room)
+    }
+
+    init(queue: DatabaseQueue, room: UUID?) throws {
+        self.room = room
+        let (doc, page, recovered, repair) = try queue.write { db -> (Document, Page, Int?, Bool) in
             try db.execute(sql: """
                 CREATE TABLE IF NOT EXISTS commits (
                     revision INTEGER PRIMARY KEY,
@@ -47,8 +55,10 @@ public actor PageStore {
                     sequence INTEGER PRIMARY KEY, operation TEXT UNIQUE NOT NULL
                 )
                 """)
-            let rows = try Row.fetchCursor(db, sql: "SELECT revision, payload FROM commits ORDER BY revision")
-            guard let first = try rows.next() else {
+            try Recovery.prepare(db)
+            guard let first = try Row.fetchOne(db, sql: "SELECT revision, payload FROM commits ORDER BY revision LIMIT 1") else {
+                guard try Int.fetchOne(db, sql: "SELECT count(*) FROM history_blocks") == 0,
+                      try Int.fetchOne(db, sql: "SELECT count(*) FROM recovery") == 0 else { throw PageError.invalidDocument }
                 var page = Page(id: room ?? UUID())
                 let doc = Document()
                 // Both clients must share the exact initial Automerge objects.
@@ -63,19 +73,25 @@ public actor PageStore {
                 doc.actor = ActorId()
                 page.frontier = doc.heads().raw()
                 try db.execute(sql: "INSERT INTO commits VALUES (0, ?, ?)", arguments: [UUID().uuidString, doc.save()])
-                return (doc, page)
+                return (doc, page, nil, false)
             }
             guard first["revision"] as Int == 0 else { throw PageError.invalidDocument }
-            let doc = try Document(first["payload"] as Data)
-            var revision = 0
-            while let row = try rows.next() {
-                revision += 1
-                guard row["revision"] as Int == revision else { throw PageError.invalidDocument }
-                try doc.applyEncodedChanges(encoded: row["payload"])
+            let last = try Int.fetchOne(db, sql: "SELECT max(revision) FROM commits") ?? 0
+            guard last < Int.max, try Int.fetchOne(db, sql: "SELECT count(*) FROM commits") == last + 1 else {
+                throw PageError.invalidDocument
             }
-            return (doc, try Self.decode(doc, revision: revision))
+            if let checkpoint = try? Recovery.read(db),
+               let restored = try? Self.restore(checkpoint, in: db) {
+                return (checkpoint.document, restored, checkpoint.revision, false)
+            }
+            let doc = try Document(first["payload"] as Data)
+            let revision = try History.replay(db, into: doc)
+            let repair = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM recovery)") ?? false
+            return (doc, try Self.decode(doc, revision: revision), nil, repair)
         }
         if let room, room != page.id { throw PageError.invalidDocument }
+        self.recoveredRevision = recovered
+        self.repairNeeded = repair
         self.queue = queue
         self.document = doc
         self.page = page
@@ -83,6 +99,60 @@ public actor PageStore {
     }
 
     public func load() -> Page { page }
+
+    private static func restore(_ checkpoint: Recovery, in db: Database) throws -> Page {
+        let doc = checkpoint.document
+        var page = try decode(doc, revision: checkpoint.revision, cached: checkpoint.drawing)
+        let tail = try Row.fetchCursor(db, sql: "SELECT payload FROM commits WHERE revision > ? ORDER BY revision",
+                                       arguments: [page.revision])
+        guard let first = try tail.next() else { return page }
+        var index = InkIndex(page.drawing)
+        var row: Row? = first
+        while let current = row {
+            let (updated, change) = try merge(current["payload"], into: doc, page: page, index: index)
+            index.apply(change, to: updated.drawing)
+            page = updated
+            row = try tail.next()
+        }
+        return page
+    }
+
+    /// Run after an idle interval. Native encoding and preview rasterization do
+    /// not hold the store actor. A newer revision always wins over this work.
+    public func checkpoint(force: Bool = false) async throws {
+        let source = page
+        guard source.revision > 0 else { return }
+        let previous = try await queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT revision FROM recovery WHERE slot = 1") ?? 0
+        }
+        guard force || repairNeeded || (previous != source.revision &&
+            (source.revision - previous >= 32 || index.positions.count >= 2048)) else { return }
+        try Task.checkCancellation()
+        guard page.revision == source.revision else { return }
+        let (ink, preview) = try await Task.detached(priority: .utility) {
+            let ink = try (source.drawing.dataRepresentation() as NSData).compressed(using: .lzfse) as Data
+            return (ink, Recovery.preview(source.drawing))
+        }.value
+        try Task.checkCancellation()
+        guard page.revision == source.revision else { return }
+        let saved = document.save()
+        guard saved.count + ink.count + (preview?.count ?? 0) <= Recovery.byteLimit else { return }
+        let id = source.id.uuidString
+        let shared = room != nil
+        try await queue.write { db in
+            guard let op = try String.fetchOne(db, sql: """
+                SELECT operation FROM commits WHERE revision = ? AND revision = (SELECT max(revision) FROM commits)
+                """, arguments: [source.revision]) else { throw PageError.staleEdit }
+            let key = Data("\(source.revision)/\(op)/\(id)".utf8)
+            let hash = Recovery.checksum(key, source.frontier, saved, ink)
+            let previewHash = preview.map { Recovery.checksum(key, $0) }
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO recovery VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [source.revision, op, id, source.frontier, saved, ink, hash, preview, previewHash])
+            try History.pack(db, shared: shared)
+        }
+        repairNeeded = false
+    }
 
     private static func fields(_ doc: Document) throws -> (text: ObjId, order: ObjId, ink: ObjId) {
         guard case .Scalar(.Uint(1)) = try doc.get(obj: .ROOT, key: "schema"),
@@ -112,7 +182,7 @@ public actor PageStore {
         return note
     }
 
-    private func merge(_ data: Data) throws -> (Page, InkIndex.Change) {
+    private static func merge(_ data: Data, into document: Document, page: Page, index: InkIndex) throws -> (Page, InkIndex.Change) {
         let patches = try document.applyEncodedChangesWithPatches(encoded: data)
         let fields = try Self.fields(document)
         var next = page
@@ -131,17 +201,25 @@ public actor PageStore {
         return (try Self.decode(document, revision: next.revision), .rebuild)
     }
 
-    private static func decode(_ doc: Document, revision: Int) throws -> Page {
+    private static func decode(_ doc: Document, revision: Int, cached: PKDrawing? = nil) throws -> Page {
         let fields = try fields(doc)
         guard case let .Scalar(.String(rawID)) = try doc.get(obj: .ROOT, key: "page"),
               let id = UUID(uuidString: rawID) else { throw PageError.invalidDocument }
+        let native = cached?.strokes
         var seen = Set<UUID>()
         let strokes = try doc.values(obj: fields.order).compactMap { value -> PKStroke? in
             guard case let .Scalar(.String(key)) = value,
                   let strokeID = UUID(uuidString: key) else { throw PageError.invalidDocument }
             guard seen.insert(strokeID).inserted else { return nil }
+            if let native {
+                guard seen.count <= native.count else { throw PageError.invalidDocument }
+                var item = native[seen.count - 1]
+                if item.id != strokeID { item.id = strokeID }
+                return item
+            }
             return try stroke(strokeID, in: doc, ink: fields.ink)
         }
+        if let native, seen.count != native.count { throw PageError.invalidDocument }
         var result = Page(id: id, drawing: PKDrawing(strokes: strokes), text: try doc.text(obj: fields.text), revision: revision)
         result.frontier = doc.heads().raw()
         for key in doc.keys(obj: .ROOT) where key.hasPrefix("ai:") {
@@ -196,7 +274,7 @@ public actor PageStore {
             var draft = next
             draft.frontier = branch.heads().raw()
             draft.revision = page.revision + 1
-            let (merged, change) = concurrent ? try merge(changes) : (draft, indexChange)
+            let (merged, change) = concurrent ? try Self.merge(changes, into: document, page: page, index: index) : (draft, indexChange)
             try persist(operation: op, payload: changes, revision: merged.revision)
             index.apply(change, to: merged.drawing)
             page = merged
@@ -311,11 +389,14 @@ extension PageStore {
         guard room != nil else { throw SyncError.notShared }
         return try queue.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT operation, payload FROM commits
-                WHERE revision > 0 AND NOT EXISTS (
+                SELECT operation, payload, revision <= coalesce((SELECT max(last) FROM history_blocks), 0) AS packed
+                FROM commits WHERE revision > 0 AND NOT EXISTS (
                     SELECT 1 FROM receipts WHERE receipts.operation = commits.operation
                 ) ORDER BY revision LIMIT ?
-                """, arguments: [limit]).map { ChangePacket(operation: $0["operation"], payload: $0["payload"]) }
+                """, arguments: [limit]).map { row in
+                    guard !(row["packed"] as Bool) else { throw PageError.invalidDocument }
+                    return ChangePacket(operation: row["operation"], payload: row["payload"])
+                }
         }
     }
 
@@ -326,8 +407,12 @@ extension PageStore {
         let previous = try cursor()
         guard sequence > 0, sequence <= previous + 1 else { throw SyncError.missingSequence }
         let known = try queue.write { db -> Bool in
-            if let data = try Data.fetchOne(db, sql: "SELECT payload FROM commits WHERE operation = ?", arguments: [packet.operation]) {
-                guard data == packet.payload else { throw SyncError.operationMismatch }
+            if let row = try Row.fetchOne(db, sql: """
+                SELECT payload, revision <= coalesce((SELECT max(last) FROM history_blocks), 0) AS packed
+                FROM commits WHERE operation = ?
+                """, arguments: [packet.operation]) {
+                let expected = row["packed"] as Bool ? Data(SHA256.hash(data: packet.payload)) : packet.payload
+                guard row["payload"] as Data == expected else { throw SyncError.operationMismatch }
                 if sequence <= previous {
                     let id = try String.fetchOne(db, sql: "SELECT operation FROM receipts WHERE sequence = ?", arguments: [sequence])
                     guard id == packet.operation else { throw SyncError.operationMismatch }
@@ -342,7 +427,7 @@ extension PageStore {
         if known { return nil }
         let heads = document.heads()
         do {
-            let (merged, change) = try merge(packet.payload)
+            let (merged, change) = try Self.merge(packet.payload, into: document, page: page, index: index)
             guard document.heads() != heads else { throw SyncError.invalidMessage }
             guard merged.id == room else { throw SyncError.notShared }
             try persist(operation: packet.operation, payload: packet.payload, revision: merged.revision, sequence: sequence)

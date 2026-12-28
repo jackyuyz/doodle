@@ -13,6 +13,21 @@ actor InkTileRenderer {
         let redrawn: Set<Int>
     }
 
+    // A displayed frame owns all visible tiles. Bound references retained
+    // across frames separately and mark evicted cells for reconstruction.
+    private let budget: Int
+    init(budget: Int = 12 * 1024 * 1024) { self.budget = budget }
+
+    var retainedBytes: Int { images.values.reduce(0) { $0 + $1.bytesPerRow * $1.height } }
+
+    func discard() {
+        images.removeAll()
+        pending.removeAll()
+        grid = InkGrid()
+        version = nil
+        pageID = nil
+    }
+
     private var grid = InkGrid()
     private var images = [Int: CGImage]()
     private var pending = Set<Int>()
@@ -55,8 +70,18 @@ actor InkTileRenderer {
             }
             pending.remove(cell)
         }
-        return Frame(pageID: page.id, version: page.inkVersion, images: images,
-                     count: grid.strokes.count, redrawn: changed)
+        let frame = Frame(pageID: page.id, version: page.inkVersion, images: images,
+                          count: grid.strokes.count, redrawn: changed)
+        var bytes = retainedBytes
+        if bytes > budget {
+            for cell in images.keys.sorted() where bytes > budget {
+                if let image = images.removeValue(forKey: cell) {
+                    bytes -= image.bytesPerRow * image.height
+                    pending.insert(cell)
+                }
+            }
+        }
+        return frame
     }
 
     private enum RenderError: Error { case missingBitmap }
@@ -65,7 +90,9 @@ actor InkTileRenderer {
 struct TiledInk: View {
     let page: Page
     var selectionEditor: Editor? = nil
+    var preview: CGImage? = nil
     var presented: ((UUID) -> Void)? = nil
+    @Environment(\.scenePhase) private var phase
     @State private var renderer = InkTileRenderer()
     @State private var frame: InkTileRenderer.Frame?
     @State private var fallback: Image?
@@ -74,6 +101,8 @@ struct TiledInk: View {
         ZStack {
             if let fallback {
                 fallback.resizable()
+            } else if frame == nil, let preview {
+                Image(decorative: preview, scale: 1).resizable()
             } else {
                 Canvas { context, _ in
                     guard let frame, frame.pageID == page.id else { return }
@@ -100,7 +129,13 @@ struct TiledInk: View {
                   let grid = await renderer.selectionGrid(for: version), !Task.isCancelled else { return }
             selectionEditor.reuseSelectionGrid(grid, version: version)
         }
-        .task(id: page.inkVersion) {
+        .task(id: phase == .background ? nil : page.inkVersion) {
+            guard phase != .background else {
+                frame = nil
+                fallback = nil
+                await renderer.discard()
+                return
+            }
             do {
                 let next = try await renderer.render(page)
                 try Task.checkCancellation()

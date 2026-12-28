@@ -66,6 +66,11 @@ final class HostTests: XCTestCase {
         let source = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "SimulatorPage", withExtension: "sqlite"))
         let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).sqlite")
         try FileManager.default.copyItem(at: source, to: url)
+        #if DEBUG
+        let rehearsal = try await PageStore.rehearseUpgrade(at: url, room: nil)
+        XCTAssertTrue(rehearsal.contains("local legacy"))
+        XCTAssertTrue(rehearsal.contains("strokes=13"))
+        #endif
         let store = try PageStore(url: url)
         var page = await store.load()
         let ids = page.drawing.strokes.map(\.id)
@@ -805,4 +810,78 @@ import CryptoKit
     let swap = InkEdit(before: original, after: reordered)
     #expect(swap.applied(to: reordered, undo: true)?.strokes.map(\.id) == original.strokes.map(\.id))
     #expect(swap.applied(to: original, undo: false)?.strokes.map(\.id) == reordered.strokes.map(\.id))
+}
+
+@Test func checkpointRestoresNativeInkAndReplaysMovement() async throws {
+    let url = database()
+    let room = UUID()
+    let store = try PageStore(url: url, room: room)
+    var page = await store.load()
+    page.drawing = SampleInk.parabola()
+    page.revision = try await store.commit(page)
+    let packet = try #require(try await store.pending().first)
+    try await store.receive(packet, sequence: 1)
+    try await store.checkpoint(force: true)
+    #expect(try PageStore.preview(at: url, room: UUID()) == nil)
+    let preview = try #require(try PageStore.preview(at: url, room: room))
+    #expect(NSImage(data: preview) != nil)
+    let cached = try PageStore(url: url, room: room)
+    #expect(cached.recoveredRevision == 1)
+    let initial = await cached.load()
+    #expect(initial.drawing.strokes.map(\.id) == page.drawing.strokes.map(\.id))
+    #expect(initial.drawing.bounds == page.drawing.bounds)
+    let stroke = page.drawing.strokes[6]
+    page.drawing = page.moving([stroke.id], by: CGSize(width: 10, height: 34))
+    page.revision = try await store.commit(page)
+    page.drawing.strokes.removeFirst()
+    page.revision = try await store.commit(page)
+    #expect(try PageStore.preview(at: url, room: room) == nil)
+    let reopened = try PageStore(url: url, room: room)
+    #expect(reopened.recoveredRevision == 1)
+    let after = await reopened.load()
+    #expect(after.drawing.strokes.map(\.id) == page.drawing.strokes.map(\.id))
+    #expect(after.drawing.strokes[5].transform == page.drawing.strokes[5].transform)
+    #expect(try await reopened.pending().count == 2)
+    #expect(try await reopened.receive(packet, sequence: 1) == nil)
+}
+
+@Test func evictedTilesRebuildWithoutLosingVisibleInk() async throws {
+    let renderer = InkTileRenderer(budget: 1)
+    let page = Page(drawing: SampleInk.parabola())
+    let first = try await renderer.render(page)
+    #expect(!first.images.isEmpty)
+    #expect(await renderer.retainedBytes == 0)
+    let again = try await renderer.render(page)
+    #expect(again.redrawn == Set(first.images.keys))
+    #expect(Set(again.images.keys) == Set(first.images.keys))
+    await renderer.discard()
+    #expect(await renderer.selectionGrid(for: page.inkVersion) == nil)
+    let fresh = try await renderer.render(page)
+    #expect(Set(fresh.images.keys) == Set(first.images.keys))
+}
+
+@Test func recoveryKeepsFormulaAnchorsAndAnEditDuringCheckpoint() async throws {
+    let url = database()
+    let store = try PageStore(url: url)
+    var page = await store.load()
+    page.drawing = SampleInk.parabola()
+    page.revision = try await store.commit(page)
+    let source = PKDrawing(strokes: [page.drawing.strokes[6]])
+    let note = Annotation(pageID: page.id, source: source, kind: .formula, content: "x^2", model: "fixture")
+    page = try await store.apply(.insert(note, reviewed: source))
+    try await store.checkpoint(force: true)
+    let base = try PageStore(url: url)
+    #expect(base.recoveredRevision == page.revision)
+    let loaded = await base.load()
+    #expect(loaded.annotations[note.id] == note)
+    #expect(note.anchor(in: loaded) == note.originalBounds)
+    let job = Task { try await store.checkpoint(force: true) }
+    page.text = "Edit while checkpointing"
+    page.revision = try await store.commit(page)
+    try await job.value
+    let reopened = try PageStore(url: url)
+    let after = await reopened.load()
+    #expect(after.text == page.text)
+    #expect(after.annotations[note.id] == note)
+    #expect(after.drawing.strokes.map(\.id) == page.drawing.strokes.map(\.id))
 }

@@ -9,6 +9,11 @@ struct DoodleApp: App {
         #if PHASE0_BENCH
         if ProcessInfo.processInfo.environment["P0_RUN"] != nil { BenchmarkView() }
         else { Notebook() }
+        #elseif DEBUG
+        if let value = ProcessInfo.processInfo.environment["DOODLE_CHECK_UPGRADE"],
+           let run = UUID(uuidString: value) {
+            MigrationCheck(run: run)
+        } else { Notebook() }
         #else
         Notebook()
         #endif
@@ -45,6 +50,26 @@ final class Editor {
     func showFixture(_ next: Page) { page = next }
     #endif
     private(set) var ready = false
+    private(set) var openingInk: CGImage?
+    private var openingVersion: UUID?
+    var initialInk: CGImage? { page.inkVersion == openingVersion ? openingInk : nil }
+
+    func finishPreview() {
+        openingInk = nil
+        openingVersion = nil
+    }
+
+    func checkpointIfIdle() async {
+        guard ready, !saving, !dirty, !strokeActive, let store else { return }
+        do {
+            try await Task.sleep(for: .seconds(6))
+            guard ready, !saving, !dirty, !strokeActive, self.store === store else { return }
+            try await store.checkpoint()
+        } catch {
+            // The journal already contains every edit. Retry on a later idle interval.
+        }
+    }
+
     private(set) var saving = false
     private(set) var failure: String?
     var tool = Tool.pen {
@@ -128,14 +153,14 @@ final class Editor {
     func open() async {
         guard !ready else { return }
         var url = Invitation.directory.appending(path: "page.sqlite")
-        #if DEBUG
-        // Hosted Mac tests must never connect to a developer's paired notebook.
+        // Hosted Mac tests must stay isolated in both Debug and Release.
         #if os(macOS)
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
             await load(URL.temporaryDirectory.appending(path: "host-\(UUID()).sqlite"), pairing: nil)
             return
         }
         #endif
+        #if DEBUG
         if let key = ProcessInfo.processInfo.environment["DOODLE_TEST_PAGE"], let id = UUID(uuidString: key) {
             url = Invitation.directory.appending(path: "test-\(id).sqlite")
             await load(url, pairing: nil)
@@ -161,12 +186,22 @@ final class Editor {
         stopSync()
         gestureEnd?.cancel()
         ready = false
+        finishPreview()
         await connection?.value
         failure = nil
         do {
+            openingInk = await Task.detached { () -> CGImage? in
+                guard let bytes = try? PageStore.preview(at: url, room: pair?.room),
+                      let src = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
+                return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+            }.value
             let db = try await Task.detached { try PageStore(url: url, room: pair?.room) }.value
             base = await db.load()
             page = base
+            openingVersion = page.inkVersion
+            #if os(iOS)
+            if strokeCount < 2048 { finishPreview() }
+            #endif
             store = db
             pendingRemote = nil
             selected.removeAll()
@@ -183,7 +218,7 @@ final class Editor {
             paused = shared && UserDefaults.standard.bool(forKey: "syncPaused")
             ready = true
             startSync()
-        } catch { failure = error.localizedDescription }
+        } catch { finishPreview(); failure = error.localizedDescription }
     }
 
     func togglePause() {
@@ -396,6 +431,12 @@ struct Notebook: View {
                 } description: { Text(failure) } actions: {
                     Button("Try Again") { Task { await editor.open() } }
                 }
+            } else if let preview = editor.openingInk {
+                VStack {
+                    Image(decorative: preview, scale: 1).resizable().scaledToFit()
+                        .background(.white)
+                    ProgressView("Opening note…")
+                }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         .disabled(editor.applying)
@@ -403,6 +444,12 @@ struct Notebook: View {
         .preferredColorScheme(.light)
         .tint(accent)
         .task { await editor.open() }
+        .task(id: editor.ready && !editor.saving && !editor.strokeActive ? editor.page.revision : nil) {
+            await editor.checkpointIfIdle()
+        }
+        .onChange(of: editor.page.inkVersion) { _, _ in
+            if editor.initialInk == nil { editor.finishPreview() }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && editor.ready && editor.shared { editor.startSync() }
         }
@@ -583,7 +630,8 @@ struct Sheet: View {
                     WritingSurface(editor: editor)
                 }
                 #else
-                TiledInk(page: editor.page, selectionEditor: editor.tool == .lasso ? editor : nil)
+                TiledInk(page: editor.page, selectionEditor: editor.tool == .lasso ? editor : nil,
+                         preview: editor.initialInk) { _ in editor.finishPreview() }
                 if editor.tool == .lasso { MacLasso(editor: editor) }
                 #endif
                 AnnotationLayer(editor: editor)
@@ -595,3 +643,42 @@ struct Sheet: View {
         .shadow(color: .black.opacity(0.09), radius: 8, y: 3)
     }
 }
+
+#if DEBUG
+/// Development-only launch mode. Never starts sync or opens a live store for writing.
+private struct MigrationCheck: View {
+    let run: UUID
+    @State private var status = "Checking notebook backups…"
+
+    var body: some View {
+        ProgressView(status).task {
+            let directory = Invitation.directory
+            let report = await Task.detached { () -> String in
+                var output = ""
+                do {
+                    let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                    for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                        let name = file.deletingPathExtension().lastPathComponent
+                        let room = name.hasPrefix("shared-") ? UUID(uuidString: String(name.dropFirst(7))) : nil
+                        guard file.pathExtension == "sqlite", name == "page" || room != nil else { continue }
+                        output += try await PageStore.rehearseUpgrade(at: file, room: room) + "\n"
+                    }
+                    return output + "done\n"
+                } catch {
+                    return output + "failed \(type(of: error)) \((error as NSError).code)\n"
+                }
+            }.value
+            #if os(macOS)
+            try? FileHandle.standardOutput.write(contentsOf: Data(report.utf8))
+            NSApplication.shared.terminate(nil)
+            #else
+            do {
+                try Data(report.utf8).write(to: URL.documentsDirectory.appending(path: run.uuidString + ".txt"),
+                                            options: .withoutOverwriting)
+                status = report.hasSuffix("done\n") ? "Check complete" : "Check failed"
+            } catch { status = "Check failed" }
+            #endif
+        }
+    }
+}
+#endif

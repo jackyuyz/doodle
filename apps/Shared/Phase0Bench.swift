@@ -153,7 +153,9 @@ private func stroke(_ n: Int) -> PKStroke {
             probe.start()
             defer { probe.stop(); network?.cancel() }
             try await Task.sleep(for: .seconds(1))
-            if env["P1_COUNT"] != nil {
+            if env["P1_RECOVERY"] == "1" {
+                try await recovery()
+            } else if env["P1_COUNT"] != nil {
                 try await baseline(env)
             } else {
                 #if os(macOS)
@@ -526,5 +528,71 @@ private func probeSelection(_ page: Page) throws -> String {
     let delta = InkEdit(before: page.drawing, after: next)
     guard delta.retainedStrokeCount == 1 else { throw BenchError.invalidRun }
     return ([build] + scan + indexed).map { String($0) }.joined(separator: " ")
+}
+
+private extension Trial {
+    func recovery() async throws {
+        for size in [1000, 10000, 50000] {
+            status = "Recovering \(size) strokes"
+            let url = folder.appending(path: "recover-\(size).sqlite")
+            let room = UUID()
+            let result = try await Task.detached {
+                let seed = try PageStore(url: url, room: room)
+                var page = await seed.load()
+                for start in stride(from: 0, to: size, by: 3000) {
+                    page.drawing.strokes.append(contentsOf: (start..<min(start + 3000, size)).map(stroke))
+                    page.revision = try await seed.commit(page)
+                    guard let packet = try await seed.pending().first else { throw BenchError.invalidRun }
+                    try await seed.receive(packet, sequence: page.revision)
+                }
+                // Add a compressible history of ordinary edits at each size.
+                for i in 0..<100 {
+                    page.text = "Edit \(i)"
+                    page.revision = try await seed.commit(page)
+                    guard let packet = try await seed.pending().first else { throw BenchError.invalidRun }
+                    try await seed.receive(packet, sequence: page.revision)
+                }
+                return page.drawing.strokes.map(\.id)
+            }.value
+            let report = try await Task.detached {
+                func measure() async throws -> (Double, PageStore) {
+                    let t = elapsed()
+                    let store = try PageStore(url: url, room: room)
+                    let page = await store.load()
+                    let duration = elapsed() - t
+                    guard page.text == "Edit 99", page.drawing.strokes.map(\.id) == result,
+                          try await store.pending().isEmpty else { throw BenchError.invalidRun }
+                    return (duration, store)
+                }
+                func bytes(_ sql: String) throws -> Int64 {
+                    var db: OpaquePointer?
+                    var query: OpaquePointer?
+                    defer { sqlite3_finalize(query); sqlite3_close(db) }
+                    guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+                          sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK,
+                          sqlite3_step(query) == SQLITE_ROW else { throw BenchError.invalidRun }
+                    return sqlite3_column_int64(query, 0)
+                }
+                let journal = "SELECT sum(length(payload)) + coalesce((SELECT sum(length(packed)) FROM history_blocks),0) FROM commits"
+                let (before, store) = try await measure()
+                let raw = try bytes(journal)
+                let start = elapsed()
+                try await store.checkpoint(force: true)
+                let write = elapsed() - start
+                let compressed = try bytes(journal)
+                let cache = try bytes("SELECT length(document) + length(ink) + length(preview) FROM recovery")
+                let read = elapsed()
+                guard let png = try PageStore.preview(at: url, room: room),
+                      let src = CGImageSourceCreateWithData(png as CFData, nil),
+                      CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) != nil
+                else { throw BenchError.invalidRun }
+                let preview = elapsed() - read
+                let (after, reopened) = try await measure()
+                guard reopened.recoveredRevision != nil else { throw BenchError.invalidRun }
+                return "recovery \(size) \(before) \(after) \(write) \(preview) \(raw) \(compressed) \(cache) \(peak())"
+            }.value
+            record(report)
+        }
+    }
 }
 #endif

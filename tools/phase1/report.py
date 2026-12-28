@@ -27,6 +27,21 @@ def parse(path, count, dense):
         return values
 
     result = []
+    if rows[1][0] == "recovery":
+        for size in ["1000", "10000", "50000"]:
+            before, after, write, preview, raw, packed, cache, peak = take(["recovery", size], 8)
+            if min(before, after, write, preview, raw, packed, cache, peak) <= 0 or packed > raw:
+                raise ValueError(f"{path}: invalid recovery observation for {size}")
+            result.append(f"{size} replay {before:.1f} ms, restore {after:.1f} ms "
+                          f"({100 * (1-after/before):.1f}% less time), "
+                          f"checkpoint {write:.1f} ms, preview decode {preview:.1f} ms, "
+                          f"history {raw/(1<<20):.2f} → {packed/(1<<20):.2f} MiB "
+                          f"({100 * (1-packed/raw):.1f}% saved), "
+                          f"cache {cache/(1<<20):.2f} MiB, peak {peak/(1<<20):.0f} MiB")
+        if next(records, None) is not None:
+            raise ValueError(f"{path}: unexpected trailing data")
+        return result
+
     for n, samples in [(1000, count), (10000, count), (50000, dense)]:
         size = str(n)
         opened, rss = take(["reopen", size], 2)
@@ -68,5 +83,6 @@ if __name__ == "__main__":
     if not 1 <= args.count <= 1000 or not 1 <= args.dense <= 1000:
         parser.error("Each sample count must be between 1 and 1000")
     for path in args.trace:
-        print(path, "median/P95 in ms unless specified")
-        print(*parse(path, args.count, args.dense), sep="\n")
+        summary = parse(path, args.count, args.dense)
+        print(path, "paired recovery trial" if " replay " in summary[0] else "median/P95 in ms unless specified")
+        print(*summary, sep="\n")

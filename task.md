@@ -83,3 +83,16 @@
 - Updated the [iPad selection surface](apps/iPad/InkCanvas.swift) to move a cached ink preview with the outline, preserve underlying strokes and commit once on drop.
 - Added a [long-line movement test](tests/PadUI/EditorTests.swift). All seven simulator cases passed. Verified the preview against mid-drag captures and documented the check in [M5](docs/M5.md).
 - Verified signing, installed the regular development build on the physical iPad and confirmed both devices reconnected. The tester accepted live Apple Pencil dragging.
+
+## 2026-12-27 · Feature · Recover local pages from checkpoints and pack settled history
+
+- Added [recovery and history packing](packages/DoodleKit/Sources/DoodleKit/Recovery.swift) to [PageStore](packages/DoodleKit/Sources/DoodleKit/PageStore.swift), including fallback replay, repair, atomic rollback and preservation of pending sync operations.
+- Added idle checkpointing and a revision-matched opening preview in [the editor](apps/Shared/DoodleApp.swift). Bounded reusable [tile storage](apps/Shared/TiledInk.swift) and tested reconstruction after eviction.
+- Passed 12 package tests including live relay restart, 25 Mac host tests and seven iPad simulator cases. Rechecked two simulator cases after the final storage guards. Verified retained traces and local documentation links.
+- Measured isolated Release recovery on the physical M4 iPad and M3 Pro Mac. Recorded results and local format limitations in [M5](docs/M5.md). Restored the accepted iPad build and left the interactive Mac unchanged. Live notebook migration and preview presentation on the regular devices remain untested.
+
+## 2026-12-28 · Feature · Back up legacy pages and validate the M5 upgrade
+
+- Added [verified SQLite backups](packages/DoodleKit/Sources/DoodleKit/Upgrade.swift) and a [Debug migration rehearsal](apps/Shared/DoodleApp.swift). Fixed compatibility with the first local-only databases after their Mac fixture exposed the missing receipts table.
+- Added [pending-send rollback coverage](packages/DoodleKit/Tests/DoodleKitTests/PageStoreTests.swift) and a [legacy PencilKit fixture check](tests/Mac/HostTests.swift). Passed 13 package integration tests, 25 Mac host tests and seven iPad simulator cases. The Mac suite also passed in Release with testability enabled for that build.
+- Rehearsed both page types on each device, launched the signed development builds, checked automatic shared-page checkpoints and received the tester’s confirmation after reopening. Recorded scope, evidence and rollback limitations in [M5](docs/M5.md).

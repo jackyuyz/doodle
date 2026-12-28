@@ -26,7 +26,10 @@ struct WritingSurface: View {
         let overlay = editor.tool == .pen && (editor.strokeActive ? dense : editor.strokeCount >= Self.threshold)
         ZStack {
             if overlay {
-                TiledInk(page: editor.page) { presented = $0 }
+                TiledInk(page: editor.page, preview: editor.initialInk) {
+                    presented = $0
+                    editor.finishPreview()
+                }
             }
             InkCanvas(editor: editor, overlay: overlay, presented: presented)
                 .id(overlay)

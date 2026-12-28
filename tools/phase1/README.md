@@ -53,3 +53,33 @@ Use the P1-2 source at `2fb05c9` for the preceding whole-sheet redraw baseline. 
 ```sh
 python3 tools/phase1/report.py docs/m5-results/tiles-pad.txt docs/m5-results/tiles-mac.txt docs/m5-results/tiles-release-mac.txt
 ```
+
+## Recovery trial
+
+Use the same isolated benchmark build with Release and `SWIFT_ACTIVE_COMPILATION_CONDITIONS=PHASE0_BENCH`. On Mac run the following command with the benchmark products directory.
+
+```sh
+P0_RUN=$(uuidgen) P1_RECOVERY=1 "$PRODUCTS/Release/DoodleMac.app/Contents/MacOS/DoodleMac" > /private/tmp/m5-recovery-mac.txt
+```
+
+On iPad use the signed Release benchmark build and the following launch. Follow the paired iPad copy and restore steps above.
+
+```sh
+run=$(uuidgen)
+DEVICECTL_CHILD_P0_RUN="$run" DEVICECTL_CHILD_P1_RECOVERY=1 \
+  xcrun devicectl device process launch --device "$P0_DEVICE" --terminate-existing com.doodlenotes.m1.pad
+```
+
+Each recovery row gives initial stroke count, replay open, checkpoint open, checkpoint creation and preview decode in milliseconds, followed by journal bytes before and after packing, additional checkpoint bytes and process peak RSS in bytes. Each size has one paired observation. Recompute the retained [measurements](../../docs/M5.md#p1-5--recovery-and-history-compression) with the following command.
+
+```sh
+python3 tools/phase1/report.py docs/m5-results/recovery-pad.txt docs/m5-results/recovery-mac.txt
+```
+
+## Upgrade rehearsal
+
+The signed Debug app supports a separate `DOODLE_CHECK_UPGRADE` launch variable containing a fresh UUID. Use this mode only for an authorized local migration with editing stopped. It reads the existing local and shared journals, creates verified backups for legacy files and checks memory copies. It does not start synchronization. Keep backups in the device container. The report contains aggregate counts and excludes note content, pairing data and keys.
+
+For a signed Mac development build run `DOODLE_CHECK_UPGRADE=$(uuidgen) .build/MacRun/Build/Products/Debug/DoodleMac.app/Contents/MacOS/DoodleMac` while the interactive app is closed. On a paired iPad launch the Debug build with `DEVICECTL_CHILD_DOODLE_CHECK_UPGRADE="$run"` and collect the UUID-named report using the copy step above. Check for every expected page and the final `done` line, inspect the revision and cursor, and verify pending work before opening the regular app. A negative checkpoint value means the journal was replayed. An empty journal needs no checkpoint. Zero packed blocks are expected when compression would not save space.
+
+For the [rollout procedure and rollback limits](../../docs/M5.md#device-migration-checks), distinguish the saved legacy copy from the current page. Keep the current page intact when testing restoration. The rehearsal tests each independently in memory.
