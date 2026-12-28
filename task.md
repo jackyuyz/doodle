@@ -103,3 +103,9 @@
 - Extended the [development relay](services/sync-server/server.ts) and editor to sync the catalog and current page independently, send edits from inactive pages and preserve the original page.
 - Passed the TypeScript check, three relay tests, 15 package integration tests, 27 Mac host tests and eight iPad simulator cases. Rechecked the Mac suite and two simulator cases after protecting in-progress strokes.
 - Verified the relay backup and upgrade, installed the signed development builds on Mac and physical iPad, and recorded the tester’s confirmation of shared content on both devices. See [M6](docs/M6.md) for evidence and remaining manual checks.
+
+## 2026-12-28 · Feature · Download offline notebooks and import PDF workbooks
+
+- Added per-device notebook downloads and refresh controls in the [library browser](apps/Shared/LibraryBrowser.swift). The [offline worker](apps/Shared/LibraryLocation.swift) checks page history and fetches missing content without creating journals for untouched empty pages.
+- Added atomic PDF notebook creation, [immutable originals and rendering](packages/DoodleKit/Sources/DoodleKit/PDFSource.swift), [verified block transfers](packages/DoodleKit/Sources/DoodleKit/PDFTransfer.swift) and a [vector workbook generator](tools/phase1/pdf_fixture.py). Updated the setup guide and specification.
+- Passed 18 DoodleKit tests with the isolated relay, 28 macOS host tests and nine iPad simulator UI cases. Verified development signatures and launched both updated apps. Recorded the tester’s confirmation of PDF clarity, writing, alignment, live sync, offline reopening, access to an unvisited page and merging edits on the physical iPad and Mac in [M7](docs/M7.md).

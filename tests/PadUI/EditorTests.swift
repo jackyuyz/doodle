@@ -448,3 +448,56 @@ extension EditorTests {
         XCTAssertEqual(text.value as? String, "Second page")
     }
 }
+
+extension EditorTests {
+    func testPDFWorkbook() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 540, height: 720))
+        let bytes = pdf.pdfData { context in
+            for number in 1...2 {
+                context.beginPage()
+                let text = "Practice \(number)" as NSString
+                text.draw(at: CGPoint(x: 44, y: 44), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 30)])
+                UIColor.systemTeal.setFill()
+                context.cgContext.fill(CGRect(x: 44, y: 100, width: 450, height: 4))
+                for row in 1...8 {
+                    context.cgContext.fill(CGRect(x: 44, y: 100 + row * 65, width: 450, height: 1))
+                }
+            }
+        }
+        app.launchEnvironment["DOODLE_TEST_PAGE"] = UUID().uuidString
+        app.launchEnvironment["DOODLE_TEST_PDF"] = bytes.base64EncodedString()
+        app.launch()
+        let library = app.buttons["library"]
+        XCTAssertTrue(library.waitForExistence(timeout: 10))
+        library.tap()
+        let importButton = app.buttons["importPDF"]
+        XCTAssertTrue(importButton.waitForExistence(timeout: 5))
+        importButton.tap()
+        let next = app.buttons["nextPage"]
+        XCTAssertTrue(next.waitForExistence(timeout: 8))
+        let image = app.descendants(matching: .any)["pdfBackground"].firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: 6))
+        XCTAssertEqual(image.label, "PDF page 1 of 2")
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.33, dy: 0.56))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.59))
+        start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+        let count = app.staticTexts["inkCount"]
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "1 stroke", timeout: 6))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "PDF with ink"
+        shot.lifetime = .keepAlways
+        add(shot)
+        next.tap()
+        XCTAssertTrue(image.wait(for: \.label, toEqual: "PDF page 2 of 2", timeout: 6))
+        XCTAssertEqual(count.label, "0 strokes")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(image.waitForExistence(timeout: 10))
+        XCTAssertEqual(image.label, "PDF page 2 of 2")
+        app.buttons["previousPage"].tap()
+        XCTAssertTrue(image.wait(for: \.label, toEqual: "PDF page 1 of 2", timeout: 6))
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "1 stroke", timeout: 5))
+    }
+}

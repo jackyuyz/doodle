@@ -977,3 +977,83 @@ import CryptoKit
     await a.navigate(to: first)
     try await waitFor { a.page.drawing.strokes.count == count && a.syncStatus == "Synced" }
 }
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["DOODLE_M4_TEST_PAIR"] != nil))
+@MainActor func offlineWorkbookSync() async throws {
+    let invitation = try #require(ProcessInfo.processInfo.environment["DOODLE_M4_TEST_PAIR"])
+    let pairing = try Pairing(String(contentsOfFile: invitation, encoding: .utf8))
+    try #require(pairing.host == "127.0.0.1")
+    let left = LibraryLocation(root: URL.temporaryDirectory.appending(path: UUID().uuidString), pairing: pairing)
+    let right = LibraryLocation(root: URL.temporaryDirectory.appending(path: UUID().uuidString), pairing: pairing)
+    let a = Editor(), b = Editor()
+    defer { a.stopSync(); b.stopSync() }
+    func waitFor(_ condition: () -> Bool) async throws {
+        for _ in 0..<800 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        throw SyncError.missingSequence
+    }
+    await a.openLibrary(left)
+    await b.openLibrary(right)
+    try await waitFor { a.syncStatus == "Synced" && b.syncStatus == "Synced" }
+    let file = left.root.appending(path: "Workbook.pdf")
+    var rect = CGRect(x: 0, y: 0, width: 500, height: 630)
+    let context = try #require(CGContext(file as CFURL, mediaBox: &rect, nil))
+    for i in 1...100 {
+        context.beginPDFPage(nil)
+        context.fill(CGRect(x: i, y: 30, width: 60, height: 20))
+        context.endPDFPage()
+    }
+    context.closePDF()
+    let first = try await a.importPDF(file)
+    await a.navigate(to: first)
+    try await waitFor { a.syncStatus == "Synced" && b.library.visible(first) }
+    let book = a.currentBook
+    let last = try #require(a.pages.last?.id)
+    let source = try #require(a.background?.source)
+    #expect(a.pages.count == 100)
+    #expect(!FileManager.default.fileExists(atPath: source.url(in: right.assets).path))
+    b.togglePause()
+    await b.navigate(to: a.pages[1].id)
+    #expect(b.paused && !b.available)
+    b.setText("No writing on an uncached page")
+    #expect(b.page.text.isEmpty)
+    await b.navigate(to: Library.firstPage)
+    b.togglePause()
+    try await waitFor { b.syncStatus == "Synced" }
+    await a.navigate(to: last)
+    a.setText("Answer")
+    a.changeInk(SampleInk.parabola())
+    try await waitFor { a.canNavigate && a.syncStatus == "Synced" }
+    let start = ContinuousClock.now
+    b.download(book, enabled: true)
+    try await waitFor { b.syncStatus == "Synced" && b.library.pages(in: book).allSatisfy(b.offline.available) }
+    print("Offline workbook: 100 pages in \(start.duration(to: .now))")
+    #expect(try Data(contentsOf: source.url(in: right.assets)) == Data(contentsOf: file))
+    #expect(!FileManager.default.fileExists(atPath: right.url(first).path))
+    a.setText("Updated answer")
+    a.changeInk(a.page.drawing.appending(SampleInk.parabola()))
+    let expected = a.page.drawing.strokes.map(\.id)
+    try await waitFor { a.canNavigate && a.syncStatus == "Synced" }
+    // Ensure the writer has a durable receipt before refreshing the other
+    // device, even if the UI hasn't observed the sending event yet.
+    for _ in 0..<250 {
+        if try !PageStore.hasPending(at: left.url(last)) { break }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    try #require(try !PageStore.hasPending(at: left.url(last)))
+    b.download(book, enabled: true)
+    try await waitFor { b.syncStatus == "Synced" && b.offline.checked.contains(last) }
+    b.stopSync()
+    a.stopSync()
+    let reopened = Editor()
+    defer { reopened.stopSync() }
+    UserDefaults.standard.set(true, forKey: right.pauseKey)
+    await reopened.openLibrary(right, selecting: last)
+    #expect(reopened.paused && reopened.available && reopened.offline.books.contains(book))
+    #expect(reopened.page.text == "Updated answer" && reopened.page.drawing.strokes.map(\.id) == expected)
+    #expect(reopened.background?.number == 100)
+    await reopened.navigate(to: first)
+    #expect(reopened.available && reopened.page.text.isEmpty && reopened.background?.number == 1)
+}

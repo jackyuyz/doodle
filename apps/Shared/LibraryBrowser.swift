@@ -1,5 +1,6 @@
 import DoodleKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 private let jade = Color(red: 0.04, green: 0.43, blue: 0.36)
 
@@ -19,6 +20,8 @@ struct LibraryBrowser: View {
     @State private var name = ""
     @State private var removal: Library.Item?
     @State private var failure: String?
+    @State private var pickPDF = false
+    @State private var importing = false
     @FocusState private var typing: Bool
 
     private var library: Library { editor.library }
@@ -52,6 +55,9 @@ struct LibraryBrowser: View {
                                 }
                             }
                         }
+                        Button { choosePDF() } label: {
+                            Label("Import PDF", systemImage: "doc.badge.plus")
+                        }.accessibilityIdentifier("importPDF").padding(10)
                         Button { newBook() } label: {
                             Label("New Notebook", systemImage: "plus")
                         }.accessibilityIdentifier("newNotebook").padding(10)
@@ -102,6 +108,9 @@ struct LibraryBrowser: View {
                                 }.buttonStyle(.borderedProminent).accessibilityIdentifier("newPage")
                             }
                             let pages = library.pages(in: book.id)
+                            if editor.shared && !pages.isEmpty {
+                                offlineControls(book, pages: pages)
+                            }
                             if pages.isEmpty {
                                 ContentUnavailableView("No pages", systemImage: "doc")
                             } else {
@@ -127,7 +136,18 @@ struct LibraryBrowser: View {
         .background(.white)
         .buttonStyle(.plain)
         .tint(jade)
-        .disabled(!editor.canNavigate)
+        .disabled(!editor.canNavigate || importing)
+        .interactiveDismissDisabled(importing)
+        .overlay {
+            if importing {
+                ProgressView("Importing PDF…").padding(24)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
+        .fileImporter(isPresented: $pickPDF, allowedContentTypes: [.pdf]) { result in
+            do { importFile(try result.get()) }
+            catch { failure = error.localizedDescription }
+        }
         .sheet(item: $prompt) { entry in
             VStack(alignment: .leading, spacing: 18) {
                 Text(entry.label).font(.title2.bold())
@@ -161,6 +181,55 @@ struct LibraryBrowser: View {
         } message: { Text(failure ?? "") }
     }
 
+    private func choosePDF() {
+        #if DEBUG && targetEnvironment(simulator)
+        let environment = ProcessInfo.processInfo.environment
+        if let test = environment["DOODLE_TEST_PAGE"], UUID(uuidString: test) != nil,
+           let fixture = environment["DOODLE_TEST_PDF"], let bytes = Data(base64Encoded: fixture) {
+            let url = URL.temporaryDirectory.appending(path: "Algebra-\(test).pdf")
+            do {
+                try bytes.write(to: url, options: .atomic)
+                importFile(url)
+            } catch { failure = error.localizedDescription }
+            return
+        }
+        #endif
+        pickPDF = true
+    }
+
+    private func importFile(_ url: URL) {
+        importing = true
+        Task {
+            defer { importing = false }
+            do { open(try await editor.importPDF(url)) }
+            catch { failure = error.localizedDescription }
+        }
+    }
+
+    private func offlineControls(_ book: Library.Item, pages: [Library.Item]) -> some View {
+        let pinned = editor.offline.books.contains(book.id)
+        let count = pages.filter(editor.offline.available).count
+        return VStack(alignment: .leading, spacing: 6) {
+            if pinned {
+                HStack {
+                    Label(count == pages.count ? "Available offline" : "\(count) of \(pages.count) offline",
+                          systemImage: count == pages.count ? "checkmark.icloud" : "icloud.and.arrow.down")
+                    Spacer()
+                    Menu {
+                        Button("Refresh Offline Copy") { editor.download(book.id, enabled: true) }
+                        Button("Stop Auto-Download") { editor.download(book.id, enabled: false) }
+                    } label: { Image(systemName: "ellipsis.circle").frame(width: 30, height: 26) }
+                    .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Offline options")
+                }
+                if count < pages.count { ProgressView(value: Double(count), total: Double(pages.count)) }
+            } else {
+                Button { editor.download(book.id, enabled: true) } label: {
+                    Label("Download for Offline", systemImage: "icloud.and.arrow.down")
+                }.accessibilityIdentifier("downloadNotebook")
+            }
+        }.font(.subheadline).foregroundStyle(jade)
+    }
+
     private func row(_ item: Library.Item, selected: Bool, number: Int? = nil,
                      action: @escaping () -> Void) -> some View {
         HStack(spacing: 4) {
@@ -175,6 +244,12 @@ struct LibraryBrowser: View {
                     }
                     Text(item.name).font(.body.weight(selected ? .semibold : .regular)).lineLimit(2)
                     Spacer(minLength: 0)
+                    if item.background != nil {
+                        Text("PDF").font(.caption2.bold()).foregroundStyle(.secondary)
+                    }
+                    if number != nil && editor.shared && !editor.offline.available(item) {
+                        Image(systemName: "icloud.and.arrow.down").foregroundStyle(.secondary)
+                    }
                     if number != nil && selected { Image(systemName: "checkmark").foregroundStyle(jade) }
                 }.frame(minHeight: 42).contentShape(Rectangle())
             }.accessibilityLabel(item.name)

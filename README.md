@@ -1,6 +1,6 @@
 # Doodle
 
-Phase 1 is underway. [M6](docs/M6.md) adds notebook management and separate pages. [M5](docs/M5.md) covers incremental ink edits, tiled rendering, spatial selection, undo, checkpoint recovery and device measurements. See the [benchmark guide](tools/phase1/README.md) to reproduce the results.
+Phase 1 is underway. [M7](docs/M7.md) adds offline downloads and PDF workbooks. [M6](docs/M6.md) adds notebook management and separate pages. [M5](docs/M5.md) covers incremental ink edits, tiled rendering, spatial selection, undo, checkpoint recovery and device measurements. See the [benchmark guide](tools/phase1/README.md) to reproduce the results.
 
 Native iPad and Mac notebook experiment. See the [Phase 0 acceptance summary](docs/Phase0.md). [M1](docs/M1.md) covers local editing. [M2](docs/M2.md) covers live sync and offline merging for P0-3 and P0-4 of the [specification](SPEC.md). [M3](docs/M3.md) adds OpenAI key setup and selected-ink explanations for P0-5 and P0-6. [M4](docs/M4.md) adds anchored explanations and editable formulas for P0-7.
 
@@ -12,6 +12,12 @@ Open `Doodle.xcodeproj` in Xcode 27.3 and select **DoodlePad** (iPadOS 27+) or *
 - The page menu includes a synthetic parabola, stroke IDs and native ink file transfer. Export a drawing on one device and import it on the other to append the ink. The ink file omits text, AI notes and history. Mac displays ink and supports typed edits.
 - Open the library from the notebook title at the top left. Choose **New Notebook** or **New Page**. Use the row menu to rename, reorder or move an item to **Trash**. Use **Restore** there to bring it back. The footer arrows turn pages.
 - Wait for **Saved locally** before terminating. Each device keeps its own local library. Pairing opens a separate shared library. Neither path requires an OpenAI key.
+
+## PDF workbooks and offline copies
+
+Choose the library at the top left, then **Import PDF**. Each source page becomes a page in a new notebook. The original remains unchanged. Importing into **Shared Library** sends the full file to the paired relay. Use **Local Library** for a device-only copy. Update both clients before testing shared PDFs.
+
+In the shared library, select a notebook and choose **Download for Offline** on each device where you need it. Wait for **Available offline** and **Synced** before disconnecting. Use **Refresh Offline Copy** after edits to other pages on another device. **Stop Auto-Download** keeps downloaded content. See [M7](docs/M7.md) for the file limits, test fixture and current limitations.
 
 **Local database compatibility.** Before opening a legacy journal, Doodle creates a verified copy under `Application Support/Doodle/Backups/Before-P1-5/` inside the app container. Once history is compressed, earlier development builds cannot open the upgraded database. Keep the backup and preserve any newer edits before a downgrade. The sync protocol is unchanged. See [device migration and rollback](docs/M5.md#device-migration-checks).
 
@@ -27,7 +33,7 @@ npm --prefix services/sync-server run lan
 1. Keep the Mac awake and the relay running. It binds to the private IPv4 address of the default interface. For a VPN, set `DOODLE_HOST` to the Mac's Wi-Fi IPv4 address.
 2. Use Finder’s **Go to Folder** to open `~/Library/Application Support/DoodleSync`. Transfer **Doodle.doodlepair** privately to the iPad. Anyone with this file can read and edit the entire shared library. Keep the whole directory private.
 3. On each device, choose **Sync → Import Invitation…** and select that file. Alternatively paste its contents into **Pairing code** and choose **Connect**. Allow local network access. Verify **Synced** and open the title to check for **Shared Library**.
-4. Open the same page on both devices. Write on the iPad and type on the Mac. **Saved locally** confirms local storage. **Synced** means the relay acknowledged the changes. Other pages fetch remote content when opened. **Page Sync → Open Local Library** returns to your private notes.
+4. Open the same page on both devices. Write on the iPad and type on the Mac. **Saved locally** confirms local storage. **Synced** means the relay acknowledged the changes. Other pages fetch remote content on open or offline download. **Page Sync → Open Local Library** returns to your private notes.
 5. A lost connection retries automatically. For a deliberate pause choose **Work Offline**, then **Resume Sync**. A pause survives relaunch. Restart the relay with the same command and directory. If the IP address changes, import the updated invitation on both devices.
 
 Use synthetic notes for this development experiment. Upgrade the relay and both apps together for [multi-page sync](docs/M6.md). The original page retains its journal and sync history. See [M2](docs/M2.md) for the original pairing checks.

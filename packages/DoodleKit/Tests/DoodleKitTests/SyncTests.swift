@@ -114,6 +114,7 @@ func liveWebSocket() async throws {
     #expect(await reopened.load().text == "My notes offline")
 
     guard let directory = ProcessInfo.processInfo.environment["DOODLE_TEST_CONTROL"] else { return }
+    try await checkPDFTransfer(config)
     let control = URL(filePath: directory)
     try Data().write(to: control.appending(path: "interrupt"))
     let stopped = control.appending(path: "stopped")

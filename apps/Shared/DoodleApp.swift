@@ -150,6 +150,16 @@ final class Editor {
     private(set) var switching = false
     private(set) var changingLibrary = false
     private var location = LibraryLocation(root: Invitation.directory, pairing: nil)
+    private(set) var offline = OfflineIndex()
+    var pdfFolder: URL { location.assets }
+    var background: PDFBackground? { library.items[currentID]?.background }
+    var available: Bool {
+        guard shared, let item = library.items[currentID] else { return true }
+        return offline.available(item)
+    }
+    @ObservationIgnored private var preparation: Task<Void, Never>?
+    private var preparationID = UUID()
+    private var refreshOnReconnect = false
     private var catalogStore: PageStore?
     private(set) var catalogRevision = 0
     // A peer may trash this notebook while the Pencil is down. Keep the canvas
@@ -210,13 +220,45 @@ final class Editor {
         changingLibrary = true
         defer { changingLibrary = false }
         let result = try await catalogStore.editLibrary(edit)
+        if shared {
+            switch edit {
+            case let .newBook(_, page, _), let .newPage(page, _, _):
+                offline.pages.insert(page)
+            case let .importPDF(_, _, source, pages):
+                offline.pages.formUnion(pages)
+                offline.files.insert(source.digest)
+            default: break
+            }
+            offline.save(location)
+        }
         acceptCatalog(result)
     }
 
+    func importPDF(_ url: URL) async throws -> UUID {
+        guard canNavigate else { throw PageError.staleEdit }
+        let folder = pdfFolder
+        let source = try await Task.detached { try PDFSource.store(url, in: folder) }.value
+        guard folder == pdfFolder, canNavigate else { throw PageError.staleEdit }
+        let raw = url.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = raw.isEmpty ? "Imported PDF" : String(raw.prefix(100))
+        let ids = (0..<source.pageCount).map { _ in UUID() }
+        try await editLibrary(.importPDF(book: UUID(), name: name, source: source, pages: ids))
+        return ids[0]
+    }
+
+    func download(_ book: UUID, enabled: Bool) {
+        guard shared else { return }
+        if enabled { offline.books.insert(book) } else { offline.books.remove(book) }
+        offline.checked.subtract(library.pages(in: book).map(\.id))
+        offline.save(location)
+        prepareOffline()
+    }
+
     private func acceptCatalog(_ value: Page) {
-        guard value.revision >= catalogRevision else { return }
+        guard value.revision > catalogRevision else { return }
         catalogRevision = value.revision
         library = value.library
+        prepareOffline()
     }
 
     func openLibrary(_ next: LibraryLocation, selecting requestedID: UUID? = nil) async {
@@ -224,10 +266,12 @@ final class Editor {
         switching = true
         defer { switching = false }
         stopSync()
+        let readyBeforeOpen = ready
         gestureEnd?.cancel()
         ready = false
         finishPreview()
         await connection?.value
+        await preparation?.value
         failure = nil
         do {
             let catalog = try await Task.detached {
@@ -245,6 +289,10 @@ final class Editor {
             }.value
             let db = try await Task.detached { try next.open(id) }.value
             base = await db.load()
+            if !readyBeforeOpen || location.folder != next.folder {
+                offline = await Task.detached { OfflineIndex.load(next) }.value
+            }
+            if base.revision > 0 && base.pendingAssets.isEmpty { offline.pages.insert(id) }
             location = next
             currentID = id
             catalogStore = catalog
@@ -269,63 +317,112 @@ final class Editor {
             strokeActive = false
             shared = next.pairing != nil
             if let pair = next.pairing { pairing = pair }
-            paused = shared && UserDefaults.standard.bool(forKey: "syncPaused")
+            paused = shared && UserDefaults.standard.bool(forKey: next.pauseKey)
             ready = true
-            startSync()
+            startSync(refresh: false)
         } catch { finishPreview(); failure = error.localizedDescription }
     }
 
     func togglePause() {
         paused.toggle()
-        UserDefaults.standard.set(paused, forKey: "syncPaused")
+        UserDefaults.standard.set(paused, forKey: location.pauseKey)
         startSync()
     }
 
-    deinit { connection?.cancel() }
+    deinit { connection?.cancel(); preparation?.cancel() }
 
     func stopSync() {
         connectionID = UUID()
         connection?.cancel()
+        preparationID = UUID()
+        preparation?.cancel()
     }
 
-    func startSync() {
+    func startSync(refresh: Bool = true) {
         stopSync()
         guard shared, !paused, let store, let catalogStore,
               let channel = location.channel(currentID), let metadata = location.catalogPair else { return }
         let id = connectionID
         states = [.page: "Connecting…", .catalog: "Connecting…", .otherPages: "Syncing…"]
-        let pages = library.items.values.filter { $0.book != nil && $0.id != currentID }.map(\.id)
+        if refresh { offline.checked.removeAll() }
+        prepareOffline()
         let content = SyncSession(store: store, pairing: channel) { [weak self] event in
             await self?.handle(event, stream: .page, id: id)
         }
         let catalog = SyncSession(store: catalogStore, pairing: metadata) { [weak self] event in
             await self?.handle(event, stream: .catalog, id: id)
         }
-        let notify: @Sendable (SyncEvent) async -> Void = { [weak self] event in
-            await self?.handle(event, stream: .otherPages, id: id)
-        }
         let previous = connection
-        connection = Task { [location] in
+        connection = Task {
             await previous?.value
             guard !Task.isCancelled else { return }
             await withTaskGroup(of: Void.self) { group in
                 group.addTask { await content.run() }
                 group.addTask { await catalog.run() }
-                group.addTask {
-                    do { try await location.flush(pages, event: notify) }
-                    catch { if !Task.isCancelled { await notify(.rejected) } }
-                }
             }
         }
+    }
+
+    private func prepareOffline() {
+        guard ready, shared, !paused else { return }
+        let previous = preparation
+        previous?.cancel()
+        let token = UUID()
+        preparationID = token
+        states[.otherPages] = "Syncing…"
+        preparation = Task { [weak self, library, location, currentID] in
+            await previous?.value
+            var delay = 1
+            while !Task.isCancelled, let cache = self?.offline, self?.preparationID == token {
+                do {
+                    let done = try await location.prepare(library, current: currentID, cache: cache) { [weak self] event in
+                        await self?.progress(event, token: token)
+                    }
+                    guard self?.preparationID == token else { return }
+                    self?.states[.otherPages] = done ? "Synced" : "Syncing…"
+                    if done { return }
+                } catch {
+                    guard !Task.isCancelled, self?.preparationID == token else { return }
+                    self?.states[.otherPages] = error is URLError ? "Offline · retrying" : "Check connection"
+                }
+                try? await Task.sleep(for: .seconds(delay))
+                delay = min(8, delay * 2)
+            }
+        }
+    }
+
+    private func progress(_ event: LibraryLocation.Progress, token: UUID) {
+        guard token == preparationID else { return }
+        switch event {
+        case .page(let id):
+            offline.pages.insert(id)
+            offline.checked.insert(id)
+        case .source(let source):
+            offline.files.insert(source.digest)
+            offline.confirmed.insert(source.digest)
+        }
+        offline.save(location)
     }
 
     private func handle(_ event: SyncEvent, stream: Stream, id: UUID) {
         guard id == connectionID else { return }
         switch event {
         case .connecting: states[stream] = "Connecting…"
-        case .offline: states[stream] = "Offline · retrying"
+        case .offline:
+            states[stream] = "Offline · retrying"
+            if stream == .catalog { refreshOnReconnect = true }
         case .sending: states[stream] = "Syncing…"
-        case .synced: states[stream] = "Synced"
+        case .synced:
+            states[stream] = "Synced"
+            if stream == .catalog && refreshOnReconnect {
+                refreshOnReconnect = false
+                offline.checked.removeAll()
+                prepareOffline()
+            }
+            if stream == .page && page.pendingAssets.isEmpty {
+                offline.checked.insert(currentID)
+                if offline.pages.insert(currentID).inserted { offline.save(location) }
+            }
         case .rejected: states[stream] = "Check connection"
         case .received(let update):
             if stream == .catalog { acceptCatalog(update); return }
@@ -361,13 +458,13 @@ final class Editor {
     }
 
     func setText(_ text: String) {
-        guard ready, !switching, page.text != text else { return }
+        guard ready, !switching, available, page.text != text else { return }
         page.text = text
         save()
     }
 
     func changeInk(_ next: PKDrawing) {
-        guard ready, !switching, next != page.drawing else { return }
+        guard ready, !switching, available, next != page.drawing else { return }
         record(.ink(InkHistoryEntry(before: page.drawing, after: next)))
         replaceInk(next)
     }
@@ -489,19 +586,30 @@ struct Notebook: View {
             } else if editor.ready {
                 header
                 Divider()
-                #if os(iOS)
-                PadViewport(editor: editor).id(editor.page.id)
-                #else
-                ScrollView([.vertical, .horizontal]) {
-                    Sheet(editor: editor)
-                        .scaleEffect(editor.zoom, anchor: .topLeading)
-                        .frame(width: Page.size.width * editor.zoom, height: Page.size.height * editor.zoom)
-                        .padding(26)
-                        .frame(minWidth: 0, maxWidth: .infinity)
+                if !editor.available {
+                    ContentUnavailableView {
+                        Label(editor.paused || editor.syncStatus.contains("Offline") ? "Page unavailable offline" : "Downloading page…",
+                              systemImage: "icloud.and.arrow.down")
+                    } actions: {
+                        Button(editor.paused ? "Resume Sync" : "Retry") {
+                            if editor.paused { editor.togglePause() } else { editor.startSync() }
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    #if os(iOS)
+                    PadViewport(editor: editor).id(editor.page.id)
+                    #else
+                    ScrollView([.vertical, .horizontal]) {
+                        Sheet(editor: editor)
+                            .scaleEffect(editor.zoom, anchor: .topLeading)
+                            .frame(width: Page.size.width * editor.zoom, height: Page.size.height * editor.zoom)
+                            .padding(26)
+                            .frame(minWidth: 0, maxWidth: .infinity)
+                    }
+                    .defaultScrollAnchor(.top, for: .alignment)
+                    .id(editor.page.id)
+                    #endif
                 }
-                .defaultScrollAnchor(.top, for: .alignment)
-                .id(editor.page.id)
-                #endif
                 Divider()
                 footer
             } else if let failure = editor.failure {
@@ -726,14 +834,18 @@ struct Sheet: View {
             }
             .padding(.horizontal, 34).padding(.vertical, 18).frame(height: Page.textHeight)
             ZStack(alignment: .topLeading) {
-                Canvas { context, size in
-                    var dots = Path()
-                    for x in stride(from: 24.0, to: size.width, by: 24) {
-                        for y in stride(from: 24.0, to: size.height, by: 24) {
-                            dots.addEllipse(in: CGRect(x: x - 1, y: y - 1, width: 2, height: 2))
+                if let pdf = editor.background {
+                    PDFPaper(background: pdf, folder: editor.pdfFolder)
+                } else {
+                    Canvas { context, size in
+                        var dots = Path()
+                        for x in stride(from: 24.0, to: size.width, by: 24) {
+                            for y in stride(from: 24.0, to: size.height, by: 24) {
+                                dots.addEllipse(in: CGRect(x: x - 1, y: y - 1, width: 2, height: 2))
+                            }
                         }
+                        context.fill(dots, with: .color(.gray.opacity(0.26)))
                     }
-                    context.fill(dots, with: .color(.gray.opacity(0.26)))
                 }
                 #if os(iOS)
                 if editor.tool == .lasso {
@@ -794,3 +906,41 @@ private struct MigrationCheck: View {
     }
 }
 #endif
+
+/// Limit decoding to one background at a time, even during rapid page turns.
+private actor PDFRenderer {
+    static let shared = PDFRenderer()
+    func image(_ background: PDFBackground, folder: URL) throws -> CGImage {
+        try Task.checkCancellation()
+        return try background.render(in: folder)
+    }
+}
+
+private struct PDFPaper: View {
+    let background: PDFBackground
+    let folder: URL
+    @State private var image: CGImage?
+    @State private var error: String?
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(decorative: image, scale: 2).resizable().scaledToFit()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("PDF page \(background.number) of \(background.source.pageCount)")
+                    .accessibilityIdentifier("pdfBackground")
+            } else if let error {
+                Label(error, systemImage: "exclamationmark.triangle")
+            } else {
+                ProgressView("Opening PDF…")
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(false)
+            .task(id: background) {
+                image = nil
+                error = nil
+                do { image = try await PDFRenderer.shared.image(background, folder: folder) }
+                catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            }
+    }
+}

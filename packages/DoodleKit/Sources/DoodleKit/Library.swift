@@ -13,9 +13,11 @@ public struct Library: Equatable, Sendable {
         public var name: String
         public var rank: Int
         public var trashed: Bool
+        public internal(set) var background: PDFBackground?
     }
 
     public enum Edit: Sendable {
+        case importPDF(book: UUID, name: String, source: PDFSource, pages: [UUID])
         case newBook(id: UUID, firstPage: UUID, name: String)
         case newPage(id: UUID, book: UUID, name: String)
         case rename(UUID, String)
@@ -73,12 +75,12 @@ public struct Library: Equatable, Sendable {
     /// cannot undo a peer's deletion, membership or ordering change.
     mutating func apply(_ edit: Edit) throws -> [String: String] {
         var writes = [String: String]()
-        func create(_ id: UUID, _ book: UUID?, _ name: String, _ library: inout Library) throws {
+        func create(_ id: UUID, _ book: UUID?, _ name: String, _ library: inout Library, at position: Int? = nil) throws {
             guard id != Self.catalogID, library.items[id] == nil else { throw Problem.invalid }
             if let book {
                 guard let parent = library.items[book], parent.book == nil, !parent.trashed else { throw Problem.missing }
             }
-            let rank = (library.ordered(in: book).last?.rank ?? -1) + 1
+            let rank = position ?? ((library.ordered(in: book).last?.rank ?? -1) + 1)
             let title = try Self.title(name)
             library.items[id] = Item(id: id, book: book, name: title, rank: rank, trashed: false)
             writes["entry:\(id)"] = book?.uuidString ?? "book"
@@ -86,6 +88,15 @@ public struct Library: Equatable, Sendable {
             writes["rank:\(id)"] = String(rank)
         }
         switch edit {
+        case let .importPDF(book, name, source, pages):
+            guard pages.count == source.pageCount else { throw Problem.invalid }
+            try create(book, nil, name, &self)
+            writes["pdf:\(book)"] = source.descriptor
+            for (offset, page) in pages.enumerated() {
+                try create(page, book, "Page \(offset + 1)", &self, at: offset)
+                items[page]?.background = PDFBackground(source: source, number: offset + 1)
+                writes["pdfPage:\(page)"] = String(offset + 1)
+            }
         case let .newBook(id, page, name):
             try create(id, nil, name, &self)
             try create(page, id, "Page 1", &self)
@@ -122,9 +133,18 @@ public struct Library: Equatable, Sendable {
                   items[id] == nil, parent == "book" || UUID(uuidString: parent) != nil else { throw Problem.invalid }
             items[id] = Item(id: id, book: UUID(uuidString: parent), name: "", rank: 0, trashed: false)
         }
+        var sources = [UUID: PDFSource]()
+        for (id, entry) in items where entry.book == nil {
+            if let raw = fields["pdf:\(id)"] { sources[id] = try PDFSource(descriptor: raw) }
+        }
         for (id, var entry) in items {
             if let parent = entry.book {
                 guard let book = items[parent], book.book == nil else { throw Problem.invalid }
+                if let raw = fields["pdfPage:\(id)"] {
+                    guard let source = sources[parent], let number = Int(raw),
+                          (1...source.pageCount).contains(number) else { throw Problem.invalid }
+                    entry.background = PDFBackground(source: source, number: number)
+                }
             }
             entry.name = try Self.title(fields["title:\(id)"] ?? entry.name)
             guard let rank = Int(fields["rank:\(id)"] ?? "0"), (0...Int.max/2).contains(rank) else { throw Problem.invalid }

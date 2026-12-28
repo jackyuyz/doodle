@@ -63,7 +63,7 @@ private final class RelayTrust: NSObject, URLSessionWebSocketDelegate {
         async -> URLRequest? { nil }
 }
 
-private struct Message: Codable {
+struct RelayMessage: Codable {
     let kind: String
     var seq: Int?
     var operation: String?
@@ -95,7 +95,15 @@ public struct SyncSession: Sendable {
         self.event = event
     }
 
-    public func run(untilSynced: Bool = false) async {
+    /// A one-shot fetch must distinguish a completed replay from cancellation
+    /// or rejection, including when the page has no outgoing changes.
+    public func catchUp() async throws {
+        guard await store.load().id == pairing.room else { throw SyncError.invalidPairing }
+        try await connect(untilSynced: true)
+        try Task.checkCancellation()
+    }
+
+    public func run() async {
         // A previous task may have persisted an event just as it was cancelled.
         let latest = await store.load()
         guard latest.id == pairing.room else { await event(.rejected); return }
@@ -104,8 +112,7 @@ public struct SyncSession: Sendable {
         while !Task.isCancelled {
             await event(.connecting)
             do {
-                try await connect(untilSynced: untilSynced)
-                if untilSynced { return }
+                try await connect(untilSynced: false)
             }
             catch is SyncError { await event(.rejected); return }
             catch {
@@ -118,27 +125,18 @@ public struct SyncSession: Sendable {
     }
 
     private func connect(untilSynced: Bool) async throws {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 12
-        config.httpShouldSetCookies = false
-        config.urlCache = nil
-        let session = URLSession(configuration: config, delegate: RelayTrust(pairing), delegateQueue: nil)
+        let (session, socket) = pairing.openSocket()
         defer { session.invalidateAndCancel() }
-        var request = URLRequest(url: pairing.address)
-        request.setValue("Bearer " + pairing.token, forHTTPHeaderField: "Authorization")
-        let socket = session.webSocketTask(with: request)
-        socket.maximumMessageSize = 8 * 1024 * 1024
-        socket.resume()
         let (wake, signal) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         defer { signal.finish() }
         try await withTaskCancellationHandler {
-            try await Message(kind: "hello", seq: store.cursor()).send(on: socket)
+            try await RelayMessage(kind: "hello", seq: store.cursor()).send(on: socket)
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
                     var ready = false
                     while !Task.isCancelled {
                         guard case let .string(json) = try await socket.receive() else { throw SyncError.invalidMessage }
-                        let m = try JSONDecoder().decode(Message.self, from: Data(json.utf8))
+                        let m = try JSONDecoder().decode(RelayMessage.self, from: Data(json.utf8))
                         guard let seq = m.seq else { throw SyncError.invalidMessage }
                         switch m.kind {
                         case "ready":
@@ -170,7 +168,7 @@ public struct SyncSession: Sendable {
                         guard lastSent != packet.operation else { continue }
                         lastSent = packet.operation
                         await event(.sending)
-                        try await Message(kind: "push", operation: packet.operation, payload: packet.payload).send(on: socket)
+                        try await RelayMessage(kind: "push", operation: packet.operation, payload: packet.payload).send(on: socket)
                     }
                 }
                 group.addTask {
@@ -199,5 +197,53 @@ public struct SyncSession: Sendable {
         } onCancel: {
             socket.cancel(with: .goingAway, reason: nil)
         }
+    }
+}
+
+extension Pairing {
+    func openSocket() -> (URLSession, URLSessionWebSocketTask) {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 12
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        let session = URLSession(configuration: config, delegate: RelayTrust(self), delegateQueue: nil)
+        var request = URLRequest(url: address)
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        let socket = session.webSocketTask(with: request)
+        socket.maximumMessageSize = 8 * 1024 * 1024
+        socket.resume()
+        return (session, socket)
+    }
+}
+
+extension Pairing {
+    /// Most pages of a newly imported workbook have no ink. A ready response at
+    /// zero proves this page needs no local journal for the offline snapshot.
+    public func hasHistory() async throws -> Bool {
+        let (session, socket) = openSocket()
+        defer { session.invalidateAndCancel() }
+        return try await withTaskCancellationHandler {
+            try await RelayMessage(kind: "hello", seq: 0).send(on: socket)
+            let message = try await socket.nextMessage()
+            switch (message.kind, message.seq) {
+            case ("ready", 0): return false
+            case ("change", 1): return true
+            default: throw SyncError.invalidMessage
+            }
+        } onCancel: {
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+    }
+}
+
+extension URLSessionWebSocketTask {
+    func nextMessage() async throws -> RelayMessage {
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(25))
+            cancel(with: .goingAway, reason: nil)
+        }
+        defer { timeout.cancel() }
+        guard case let .string(json) = try await receive() else { throw SyncError.invalidMessage }
+        return try JSONDecoder().decode(RelayMessage.self, from: Data(json.utf8))
     }
 }
