@@ -25,6 +25,12 @@ Use the commands in [README.md](README.md) for the affected targets. Run all thr
 
 For documentation-only changes, check the edited text, links and references against the repository.
 
+### iPad testing
+
+Use the iPad simulator by default for development, debugging and regression tests. Run routine checks independently. Deploy to a physical iPad only when the user requests it or a check requires real hardware, such as Apple Pencil pressure or on-device performance.
+
+Group nonblocking hardware checks for milestone review. When a check needs the user's help, ask directly and explain what to try and what to observe. Continue any work that can proceed independently.
+
 ## UI copy
 
 Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.

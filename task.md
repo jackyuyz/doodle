@@ -109,3 +109,8 @@
 - Added per-device notebook downloads and refresh controls in the [library browser](apps/Shared/LibraryBrowser.swift). The [offline worker](apps/Shared/LibraryLocation.swift) checks page history and fetches missing content without creating journals for untouched empty pages.
 - Added atomic PDF notebook creation, [immutable originals and rendering](packages/DoodleKit/Sources/DoodleKit/PDFSource.swift), [verified block transfers](packages/DoodleKit/Sources/DoodleKit/PDFTransfer.swift) and a [vector workbook generator](tools/phase1/pdf_fixture.py). Updated the setup guide and specification.
 - Passed 18 DoodleKit tests with the isolated relay, 28 macOS host tests and nine iPad simulator UI cases. Verified development signatures and launched both updated apps. Recorded the tester’s confirmation of PDF clarity, writing, alignment, live sync, offline reopening, access to an unvisited page and merging edits on the physical iPad and Mac in [M7](docs/M7.md).
+
+## 2026-12-29 · Docs · Default to the iPad simulator for routine testing
+
+- Updated [AGENTS.md](AGENTS.md) to define when to use a physical iPad, group hardware checks for milestone review and ask the user for help when needed.
+- Checked the guidance against the [README test commands](README.md#tests) and verified local links. No app tests were needed for this documentation-only change.
