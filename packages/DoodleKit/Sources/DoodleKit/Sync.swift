@@ -6,6 +6,7 @@ import Security
 public struct Pairing: Sendable {
     public let host: String
     public let room: UUID
+    public let port: Int
     let address: URL
     let pin: String
     let token: String
@@ -18,6 +19,7 @@ public struct Pairing: Sendable {
 
     private init(base: Pairing, id: UUID) {
         host = base.host
+        port = base.port
         address = base.address.appending(path: id.uuidString)
         room = id
         pin = base.pin
@@ -28,11 +30,15 @@ public struct Pairing: Sendable {
         let fields = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
             .components(separatedBy: "|")
         guard fields.count == 4, let port = UInt16(fields[1]), port > 0,
-              !fields[0].isEmpty, fields[0].utf8.count < 254,
-              fields[0].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }),
+              fields[0].utf8.count < 254,
+              fields[0].components(separatedBy: ".").allSatisfy({ label in
+                  (1...63).contains(label.utf8.count) && !label.hasPrefix("-") && !label.hasSuffix("-")
+                  && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+              }),
               fields[2...3].allSatisfy({ $0.count == 64 && $0.allSatisfy(\.isHexDigit) }),
-              let url = URL(string: "wss://\(fields[0]):\(port)/sync") else { throw SyncError.invalidPairing }
-        host = fields[0]
+              let url = URL(string: "wss://\(fields[0].lowercased()):\(port)/sync") else { throw SyncError.invalidPairing }
+        self.port = Int(port)
+        host = fields[0].lowercased()
         address = url
         pin = fields[2]
         token = fields[3]
@@ -79,7 +85,7 @@ struct RelayMessage: Codable {
 }
 
 public enum SyncEvent: Sendable {
-    case connecting, offline, sending, synced, rejected
+    case connecting, offline, sending, synced, rejected, historyMismatch
     case received(Page)
 }
 
@@ -114,6 +120,7 @@ public struct SyncSession: Sendable {
             do {
                 try await connect(untilSynced: false)
             }
+            catch SyncError.historyMismatch { await event(.historyMismatch); return }
             catch is SyncError { await event(.rejected); return }
             catch {
                 guard !Task.isCancelled else { return }
@@ -130,7 +137,7 @@ public struct SyncSession: Sendable {
         let (wake, signal) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         defer { signal.finish() }
         try await withTaskCancellationHandler {
-            try await RelayMessage(kind: "hello", seq: store.cursor()).send(on: socket)
+            try await store.hello().send(on: socket)
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
                     var ready = false
@@ -139,6 +146,7 @@ public struct SyncSession: Sendable {
                         let m = try JSONDecoder().decode(RelayMessage.self, from: Data(json.utf8))
                         guard let seq = m.seq else { throw SyncError.invalidMessage }
                         switch m.kind {
+                        case "historyMismatch": throw SyncError.historyMismatch
                         case "ready":
                             guard !ready, try await store.cursor() == seq else { throw SyncError.missingSequence }
                             ready = true
@@ -217,6 +225,24 @@ extension Pairing {
 }
 
 extension Pairing {
+    /// Check the pinned relay and the last durable receipt without replaying
+    /// content, uploading pending changes or creating a new local journal.
+    public func verify(historyAt url: URL) async throws {
+        let check = try PageStore.check(at: url)
+        try Task.checkCancellation()
+        let (session, socket) = openSocket()
+        defer { session.invalidateAndCancel() }
+        try await withTaskCancellationHandler {
+            try await check.send(on: socket)
+            let response = try await socket.nextMessage()
+            if response.kind == "historyMismatch" { throw SyncError.historyMismatch }
+            guard response.kind == "verified", let last = response.seq, last >= (check.seq ?? 0)
+            else { throw SyncError.invalidMessage }
+        } onCancel: {
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+    }
+
     /// Most pages of a newly imported workbook have no ink. A ready response at
     /// zero proves this page needs no local journal for the offline snapshot.
     public func hasHistory() async throws -> Bool {

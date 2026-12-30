@@ -1,6 +1,6 @@
 # Doodle
 
-Phase 1 is underway. [M8](docs/M8.md) adds iPad writing tools and movable text boxes on both devices. [M7](docs/M7.md) adds offline downloads and PDF workbooks. [M6](docs/M6.md) adds notebook management and separate pages. [M5](docs/M5.md) covers incremental ink edits, tiled rendering, spatial selection, undo, checkpoint recovery and device measurements. See the [benchmark guide](tools/phase1/README.md) to reproduce the results.
+Phase 1 is underway. [M9](docs/M9.md) adds verified relay address changes and backup tools. [M8](docs/M8.md) adds iPad writing tools and movable text boxes on both devices. [M7](docs/M7.md) adds offline downloads and PDF workbooks. [M6](docs/M6.md) adds notebook management and separate pages. [M5](docs/M5.md) covers incremental ink edits, tiled rendering, spatial selection, undo, checkpoint recovery and device measurements. See the [benchmark guide](tools/phase1/README.md) to reproduce the results.
 
 Native iPad and Mac notebook experiment. See the [Phase 0 acceptance summary](docs/Phase0.md). [M1](docs/M1.md) covers local editing. [M2](docs/M2.md) covers live sync and offline merging for P0-3 and P0-4 of the [specification](SPEC.md). [M3](docs/M3.md) adds OpenAI key setup and selected-ink explanations for P0-5 and P0-6. [M4](docs/M4.md) adds anchored explanations and editable formulas for P0-7.
 
@@ -44,7 +44,9 @@ npm --prefix services/sync-server run lan
 2. Use Finder’s **Go to Folder** to open `~/Library/Application Support/DoodleSync`. Transfer **Doodle.doodlepair** privately to the iPad. Anyone with this file can read and edit the entire shared library. Keep the whole directory private.
 3. On each device, choose **Sync → Import Invitation…** and select that file. Alternatively paste its contents into **Pairing code** and choose **Connect**. Allow local network access. Verify **Synced** and open the title to check for **Shared Library**.
 4. Open the same page on both devices. Write on the iPad and type on the Mac. **Saved locally** confirms local storage. **Synced** means the relay acknowledged the changes. Other pages fetch remote content on open or offline download. **Page Sync → Open Local Library** returns to your private notes.
-5. A lost connection retries automatically. For a deliberate pause choose **Work Offline**, then **Resume Sync**. A pause survives relaunch. Restart the relay with the same command and directory. If the IP address changes, import the updated invitation on both devices.
+5. A lost connection retries automatically. For a deliberate pause choose **Work Offline**, then **Resume Sync**. A pause survives relaunch. After an IP change, restart the relay with the original directory on the new trusted interface. On each device choose **Page Sync → Change Address**, enter the new host and port and choose **Verify & Save**. Doodle verifies the catalog and page with the saved invitation. Upgrade the relay before importing an invitation or changing its address.
+
+For a stable Mac name on a trusted LAN, use `npm --prefix services/sync-server run lan:stable` instead of `run lan`. This writes the Mac’s `.local` name into the invitation. Existing devices can enter that name once in **Change Address**. The relay still needs to be restarted after an interface change. See [M9](docs/M9.md) for private DNS, backup and recovery.
 
 Use synthetic notes for this development experiment. Upgrade the relay and both apps together for [multi-page sync](docs/M6.md). The original page retains its journal and sync history. See [M2](docs/M2.md) for the original pairing checks.
 
@@ -87,9 +89,9 @@ xcodebuild -project Doodle.xcodeproj -scheme DoodleMac -destination 'platform=ma
 xcodebuild -project Doodle.xcodeproj -scheme DoodlePad -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -parallel-testing-enabled NO test
 ```
 
-With relay dependencies installed, use `sh tools/test-annotations.sh` for the Mac host suite including live two-client AI note and library sync checks on a separate loopback service.
+With relay dependencies installed, use `sh tools/test-annotations.sh` for the Mac host suite including live two-client AI note and library sync checks on a separate loopback service. Use `sh tools/test-pad-relay.sh` to include the iPad simulator pairing and address change check. Both scripts use temporary relay identities.
 
-Run the server checks and the full Swift package suite with an isolated loopback relay. The script stops and restarts its own relay during the test. The regular Swift package command skips the live test.
+Run the server checks and the full Swift package suite with an isolated loopback relay. The script stops its own relay, restores a snapshot into a fresh directory and reconnects both clients. The regular Swift package command skips the live test.
 
 ```sh
 npm --prefix services/sync-server run check

@@ -18,7 +18,12 @@ swift test --package-path ../../packages/DoodleKit &
 suite=$!
 while kill -0 "$suite" 2>/dev/null; do
   if [ -f "$DOODLE_HOME/resume" ]; then
-    node server.ts &
+    # Restart from a verified snapshot with the original endpoint and credentials.
+    restored=$(mktemp -d)
+    snapshot=$(node archive.ts backup "$DOODLE_HOME" "$restored")
+    node archive.ts verify "$snapshot"
+    node archive.ts restore "$snapshot" "$DOODLE_HOME" "$restored/relay"
+    DOODLE_HOME="$restored/relay" node server.ts &
     relay=$!
     break
   elif [ -n "$relay" ] && [ -f "$DOODLE_HOME/interrupt" ]; then

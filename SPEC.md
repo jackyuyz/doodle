@@ -6,7 +6,7 @@
 **Project name:** Doodle  
 **Recommended GitHub repository:** `doodle`  
 **Primary platforms:** iPadOS and macOS  
-**Status:** [Phase 0](docs/Phase0.md) complete. Phase 1 is underway with [M5 ink performance and local recovery](docs/M5.md), [M6 notebook management and multi-page sync](docs/M6.md), [M7 offline copies and PDF workbooks](docs/M7.md) and [M8 writing tools and text boxes](docs/M8.md).
+**Status:** [Phase 0](docs/Phase0.md) complete. Phase 1 is underway with [M5 ink performance and local recovery](docs/M5.md), [M6 notebook management and multi-page sync](docs/M6.md), [M7 offline copies and PDF workbooks](docs/M7.md), [M8 writing tools and text boxes](docs/M8.md) and [M9 relay continuity and recovery](docs/M9.md).
 
 > An AI-native, local-first notebook where people and AI agents can read, write, and think together.
 
@@ -476,6 +476,8 @@ CloudKit/iCloud can be evaluated for backup or ecosystem integrations; do not re
 - Persist snapshots and compact history according to retention rules while preserving supported undo/history and compatibility with offline clients.
 - [P1-5](docs/M5.md#p1-5--recovery-and-history-compression) keeps a disposable local checkpoint, a revision-matched ink preview and a losslessly packed replay journal. Unacknowledged sync packets must remain available in their original form. A checkpoint failure must leave committed edits recoverable. Before changing a legacy database, create and verify a [local backup](docs/M5.md#device-migration-checks) of its journal and any sync receipts. The local packed format requires an updated reader. The relay and wire format stay unchanged.
 
+For [M9](docs/M9.md), keep the shared library identity independent of the relay host and port. Verify a new address against the existing invitation before saving it. Confirm a switch to a different identity. Preserve local-only notebooks, offline edits and a deliberate sync pause. Reject a replay that is behind the device or disagrees with its last acknowledged operation. Keep recoverable snapshots of the relay journals separate from the credentials required to restore them.
+
 ### 7.3 Conflict handling
 
 Use the same local transaction engine for human edits and accepted AI proposals. Each commit carries a unique operation ID, author/device, target IDs, relevant preconditions and undo information. Persist the change and pending delivery together, or recover pending changes from durable history after a crash. Deduplicate retries. Server acknowledgement and local save are separate states.
@@ -635,6 +637,8 @@ Deliver the release scope and workflow in Section 2.0. Expand the proven single 
 Render visible PDF regions at the current zoom and display scale. Let users preview pages and jump by notebook position. Export the current page or the visible notebook in its current order, including ink, typed text and saved AI notes. Make missing content explicit before saving. Keep the source intact and render saved formulas locally. Use a 100-page fixture for regression checks. For printed exercises, preview the exact cropped PNG and an editable question before sending. Anchor accepted explanations and formulas to that printed region, independently of handwriting and notebook order.
 
 [M8](docs/M8.md) adds iPad pen and highlighter settings and editable plain text boxes on both devices. Keep tool preferences local and preserve each stroke’s own ink attributes. Store each box’s text, placement and deletion state independently. Merge concurrent text edits at character level. Keep deleted boxes recoverable and the original page heading intact. Include visible boxes in thumbnails and exported PDFs. Exclude Doodle text from handwriting and PDF question images.
+
+[M9](docs/M9.md) starts with verified address changes, reconnect checks and relay backup and restore. Follow with a reachable private relay independent of the editing Mac, then test across separate networks and after a host migration. Keep local editing independent of service availability. Treat hosting, operating cost and the choice of network as open decisions.
 
 ### Phase 2 — AI-native note-taking
 - Semantic Ink Engine, selective recognition, full-text search and optional natural circle gestures.

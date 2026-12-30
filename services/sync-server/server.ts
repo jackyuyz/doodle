@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual, X509Certificate } from 'node:crypto'
+import { createHash, createPrivateKey, randomBytes, timingSafeEqual, X509Certificate } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -10,25 +10,42 @@ import { WebSocketServer, WebSocket } from 'ws'
 
 const maxFrame = 8 * 1024 * 1024
 
+export function readIdentity(dir: string) {
+  const token = readFileSync(join(dir, 'token'), 'utf8')
+  if (!/^[a-f0-9]{64}$/.test(token)) throw Error('Invalid relay token file')
+  const cert = readFileSync(join(dir, 'tls.cert'))
+  const key = readFileSync(join(dir, 'tls.key'))
+  const certificate = new X509Certificate(cert)
+  if (!certificate.checkPrivateKey(createPrivateKey(key))) throw Error('Relay certificate and key do not match')
+  const pin = certificate.fingerprint256.replaceAll(':', '').toLowerCase()
+  const identity = createHash('sha256').update(pin + token).digest('hex')
+  return { token, cert, key, pin, identity }
+}
+
 // One durable room per directory. The server never interprets a user's ink.
 export function createRelay(dir: string, host: string, port: number) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const path = (file: string) => join(dir, file)
-  if (!existsSync(path('tls.key')) && !existsSync(path('tls.cert'))) {
+  const required = ['tls.key', 'tls.cert', 'token', 'relay.sqlite']
+  const present = required.filter(name => existsSync(path(name)))
+  if (present.length !== required.length && (present.length || existsSync(path('Doodle.doodlepair'))
+      || existsSync(path('relay.sqlite-wal')) || existsSync(path('manifest.json')))) {
+    throw Error('Incomplete relay directory. Restore the database and original identity together.')
+  }
+  if (!present.length) {
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:3072', '-nodes',
       '-keyout', path('tls.key'), '-out', path('tls.cert'), '-days', '365',
       '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'], { stdio: 'ignore' })
-  }
-  if (!existsSync(path('token'))) {
     writeFileSync(path('token'), randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' })
   }
-  const token = readFileSync(path('token'), 'utf8')
-  if (!/^[a-f0-9]{64}$/.test(token)) throw Error('Invalid relay token file')
+  const { token, pin, cert, key } = readIdentity(dir)
   const auth = Buffer.from('Bearer ' + token)
-  const cert = readFileSync(path('tls.cert'))
-  const pin = new X509Certificate(cert).fingerprint256.replaceAll(':', '').toLowerCase()
   const pair = (address: string, servicePort = port) => [address, servicePort, pin, token].join('|')
   const db = new DatabaseSync(path('relay.sqlite'))
+  if (present.length && !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='changes'").get()) {
+    db.close()
+    throw Error('Missing relay history')
+  }
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS changes (
       seq INTEGER PRIMARY KEY, operation TEXT UNIQUE NOT NULL, payload TEXT NOT NULL
@@ -37,6 +54,8 @@ export function createRelay(dir: string, host: string, port: number) {
       channel TEXT NOT NULL, seq INTEGER NOT NULL, operation TEXT NOT NULL, payload TEXT NOT NULL,
       PRIMARY KEY(channel, seq), UNIQUE(channel, operation)
     )`)
+  const channelReceipt = db.prepare('SELECT operation FROM document_changes WHERE channel=? AND seq=?')
+  const receipt = db.prepare('SELECT operation FROM changes WHERE seq=?')
   const channelAppend = db.prepare('INSERT INTO document_changes(channel,seq,operation,payload) VALUES (?,?,?,?)')
   const channelLookup = db.prepare('SELECT seq,operation,payload FROM document_changes WHERE channel=? AND operation=?')
   const channelLatest = db.prepare('SELECT coalesce(max(seq),0) AS seq FROM document_changes WHERE channel=?')
@@ -45,7 +64,7 @@ export function createRelay(dir: string, host: string, port: number) {
   const lookup = db.prepare('SELECT * FROM changes WHERE operation=?')
   const latest = db.prepare('SELECT coalesce(max(seq),0) AS seq FROM changes')
   const history = db.prepare('SELECT * FROM changes WHERE seq>? ORDER BY seq LIMIT 1')
-  const server = createServer({ cert, key: readFileSync(path('tls.key')), minVersion: 'TLSv1.2' },
+  const server = createServer({ cert, key, minVersion: 'TLSv1.2' },
     (_, res) => res.writeHead(404).end())
   const ws = new WebSocketServer({ noServer: true, maxPayload: maxFrame, perMessageDeflate: false })
   server.on('upgrade', (req, socket, head) => {
@@ -94,8 +113,20 @@ export function createRelay(dir: string, host: string, port: number) {
       try {
         if (binary) throw Error()
         const m = JSON.parse(data.toString())
-        if (cursor < 0 && m.kind === 'hello' && Number.isSafeInteger(m.seq)
-            && m.seq >= 0 && m.seq <= lastSequence()) {
+        if (cursor < 0 && (m.kind === 'hello' || m.kind === 'check')
+            && Number.isSafeInteger(m.seq) && m.seq >= 0) {
+          const last = lastSequence()
+          // Legacy clients only supply a sequence. New page and catalog clients
+          // also identify the last operation they committed before disconnecting.
+          const match = m.operation === undefined
+            ? m.kind === 'hello' || m.seq === 0
+            : (channel ? channelReceipt.get(channel, m.seq) : receipt.get(m.seq))?.operation === m.operation
+          if (m.seq > last || !match || m.kind === 'check') {
+            const kind = m.seq > last || !match ? 'historyMismatch' : 'verified'
+            client.send(JSON.stringify({ kind, seq: last }))
+            client.close()
+            return
+          }
           cursor = m.seq
           sendMissing()
           return

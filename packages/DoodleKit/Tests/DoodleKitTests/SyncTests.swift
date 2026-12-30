@@ -88,6 +88,7 @@ func liveWebSocket() async throws {
         }
         throw SyncError.missingSequence
     }
+    try await config.verify(historyAt: url)
     let first = start(left)
     let second = start(right)
     defer { first.cancel(); second.cancel() }
@@ -96,6 +97,23 @@ func liveWebSocket() async throws {
     try await left.commit(p)
     try await waitFor(right, 1)
     #expect(await right.load().text == "notes")
+    try await config.verify(historyAt: url)
+    // A stale restore can have the same cursor with a different last operation.
+    let forkURL = file()
+    let fork = try PageStore(url: forkURL, room: config.room)
+    var other = await fork.load()
+    other.text = "different"
+    try await fork.commit(other)
+    try await fork.receive(try #require(try await fork.pending().first), sequence: 1)
+    other = await fork.load()
+    other.text += " pending"
+    try await fork.commit(other)
+    await #expect(throws: SyncError.historyMismatch) { try await config.verify(historyAt: forkURL) }
+    await #expect(throws: SyncError.historyMismatch) {
+        try await SyncSession(store: fork, pairing: config) { _ in }.catchUp()
+    }
+    #expect(try await fork.pending().count == 1)
+    #expect(try await right.cursor() == 1)
     second.cancel()
     await second.value
     var q = await right.load()
@@ -114,7 +132,7 @@ func liveWebSocket() async throws {
     #expect(await reopened.load().text == "My notes offline")
 
     guard let directory = ProcessInfo.processInfo.environment["DOODLE_TEST_CONTROL"] else { return }
-    try await checkPDFTransfer(config)
+    let pdf = try await checkPDFTransfer(config)
     let control = URL(filePath: directory)
     try Data().write(to: control.appending(path: "interrupt"))
     let stopped = control.appending(path: "stopped")
@@ -143,6 +161,10 @@ func liveWebSocket() async throws {
         #expect(await store.load().text == "New My notes offline today")
         #expect(try await store.pending().isEmpty)
     }
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    #expect(try await pdf.transfer(in: folder, pairing: config, upload: false))
+    #expect(try PDFSource.hash(Data(contentsOf: pdf.url(in: folder))) == pdf.digest)
 }
 
 @Test func pairingAndIsolation() async throws {
@@ -151,6 +173,11 @@ func liveWebSocket() async throws {
     let first = try Pairing("localhost|8787|"+pin+"|"+token)
     let next = try Pairing("127.0.0.1|8788|"+pin+"|"+token)
     #expect(first.room == next.room)
+    let stable = try Pairing("My-Mac.local|443|"+pin+"|"+token)
+    #expect(stable.room == first.room && stable.host == "my-mac.local" && stable.port == 443)
+    for host in ["", "-host", "host.", "host..local", "bad@host", "foo|80", String(repeating: "x", count: 64)] {
+        #expect(throws: SyncError.invalidPairing) { try Pairing(host + "|8787|" + pin + "|" + token) }
+    }
     #expect(throws: SyncError.invalidPairing) { try Pairing("host/path|8787|"+pin+"|"+token) }
     let local = try PageStore(url: file())
     await #expect(throws: SyncError.notShared) { try await local.pending() }

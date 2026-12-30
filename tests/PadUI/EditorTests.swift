@@ -1,6 +1,60 @@
 import XCTest
 
 @MainActor final class EditorTests: XCTestCase {
+    func testInvalidInvitationKeepsLocalPage() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DOODLE_TEST_PAGE"] = UUID().uuidString
+        app.launch()
+        XCTAssertTrue(app.buttons["sync"].waitForExistence(timeout: 10))
+        app.buttons["sync"].tap()
+        let field = app.secureTextFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.tap()
+        field.typeText("invalid")
+        app.buttons["Connect"].tap()
+        XCTAssertTrue(app.staticTexts["Check the pairing code and try again."].waitForExistence(timeout: 3))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 3))
+    }
+
+    #if targetEnvironment(simulator)
+    func testVerifiedRelayAddressChange() throws {
+        guard let file = ProcessInfo.processInfo.environment["DOODLE_PAD_TEST_PAIR"] else {
+            throw XCTSkip("Run tools/test-pad-relay.sh for the loopback pairing check.")
+        }
+        let code = try String(contentsOfFile: file, encoding: .utf8)
+        guard code.hasPrefix("127.0.0.1|18789|") else { return XCTFail("Expected an isolated loopback relay") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["DOODLE_TEST_PAGE"] = UUID().uuidString
+        app.launch()
+        let sync = app.buttons["sync"]
+        XCTAssertTrue(sync.waitForExistence(timeout: 10))
+        sync.tap()
+        let field = app.secureTextFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 4))
+        field.tap()
+        field.typeText(code)
+        app.buttons["Connect"].tap()
+        XCTAssertTrue(sync.wait(for: \.label, toEqual: "Synced", timeout: 15))
+        sync.tap()
+        app.buttons["Work Offline"].tap()
+        app.buttons["Change Address"].tap()
+        let host = app.textFields["Host name or IP"]
+        XCTAssertTrue(host.waitForExistence(timeout: 4))
+        host.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        host.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 9) + "localhost")
+        app.buttons["Verify & Save"].tap()
+        XCTAssertTrue(sync.wait(for: \.label, toEqual: "Paused", timeout: 15))
+        sync.tap()
+        XCTAssertTrue(app.staticTexts["localhost:18789"].waitForExistence(timeout: 4))
+        app.buttons["Resume Sync"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(sync.wait(for: \.label, toEqual: "Synced", timeout: 15))
+    }
+    #endif
+
     func testAnswerLayout() {
         continueAfterFailure = false
         let app = XCUIApplication()

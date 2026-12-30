@@ -920,6 +920,39 @@ import CryptoKit
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["DOODLE_M4_TEST_PAIR"] != nil))
+@MainActor func rejectStaleRelayAndKeepLocalChanges() async throws {
+    let file = try #require(ProcessInfo.processInfo.environment["DOODLE_M4_TEST_PAIR"])
+    let code = try String(contentsOfFile: file, encoding: .utf8)
+    let pair = try Pairing(code)
+    try #require(pair.host == "127.0.0.1")
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let route = LibraryLocation(root: root, pairing: pair)
+    let editor = Editor()
+    defer { editor.stopSync() }
+    await editor.openLibrary(LibraryLocation(root: root, pairing: nil))
+    // Manufacture a previously acknowledged first change absent from the relay.
+    let page = try route.open(Library.firstPage)
+    var draft = await page.load()
+    draft.text = "Previously acknowledged"
+    try await page.commit(draft)
+    try await page.receive(try #require(try await page.pending().first), sequence: 1)
+    draft = await page.load()
+    draft.text += " and an offline addition"
+    try await page.commit(draft)
+    await #expect(throws: SyncError.historyMismatch) { try await editor.connectRelay(code) }
+    #expect(!editor.shared && editor.pairing == nil)
+    #expect(!FileManager.default.fileExists(atPath: root.appending(path: "Doodle.doodlepair").path))
+    await editor.openLibrary(route)
+    for _ in 0..<200 {
+        if editor.syncStatus == "History mismatch" { break }
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(editor.syncStatus == "History mismatch")
+    #expect(editor.page.text == draft.text)
+    #expect(try await page.pending().count == 1)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["DOODLE_M4_TEST_PAIR"] != nil))
 @MainActor func liveLibraryAndInactivePageSync() async throws {
     let file = try #require(ProcessInfo.processInfo.environment["DOODLE_M4_TEST_PAIR"])
     let pair = try Pairing(String(contentsOfFile: file, encoding: .utf8))
@@ -980,6 +1013,22 @@ import CryptoKit
     #expect(b.page.annotations[math.id]?.content == "y=x^2")
     await a.navigate(to: first)
     try await waitFor { a.page.drawing.strokes.count == count && a.syncStatus == "Synced" }
+    let code = try String(contentsOfFile: file, encoding: .utf8)
+    _ = try Invitation.save(code, directory: left.root)
+    let saved = left.root.appending(path: "Doodle.doodlepair")
+    let unreachable = try Invitation.updatedCode(in: left.root, host: "127.0.0.1", port: "1")
+    await #expect(throws: (any Error).self) { try await a.connectRelay(unreachable) }
+    #expect(try String(contentsOf: saved, encoding: .utf8) == code)
+    #expect(a.pairing?.port == pair.port)
+    let alternate = try Invitation.updatedCode(in: left.root, host: "LOCALHOST", port: String(pair.port))
+    a.togglePause()
+    try await a.connectRelay(alternate)
+    #expect(a.paused && a.syncStatus == "Paused")
+    #expect(a.pairing?.host == "localhost" && a.location.folder == left.folder)
+    #expect(try Pairing(String(contentsOf: saved, encoding: .utf8)).host == "localhost")
+    #expect(a.currentID == first && a.page.drawing.strokes.count == count)
+    a.togglePause()
+    try await waitFor { a.syncStatus == "Synced" }
     var box = TextBlock(placement: .init(x: 270, y: 500), text: "Velocity")
     a.editBlock(box, on: first)
     try await waitFor { b.page.textBlocks[box.id] == box && a.canNavigate }

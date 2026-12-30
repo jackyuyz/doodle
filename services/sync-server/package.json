@@ -7,6 +7,10 @@
   },
   "scripts": {
     "lan": "sh lan.sh",
+    "lan:stable": "sh lan.sh --stable",
+    "backup": "node archive.ts backup",
+    "verify": "node archive.ts verify",
+    "restore": "node archive.ts restore",
     "start": "node server.ts",
     "test": "node --test server.test.ts",
     "check": "tsc --noEmit --strict --target es2023 --module nodenext --allowImportingTsExtensions server.ts server.test.ts"

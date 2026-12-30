@@ -103,7 +103,7 @@ private func fixture(_ count: Int) throws -> URL {
 
 /// Called before the integration test's coordinated relay restart. Exercise
 /// chunk boundaries with synthetic bytes independent of a PDF encoder.
-func checkPDFTransfer(_ pairing: Pairing) async throws {
+func checkPDFTransfer(_ pairing: Pairing) async throws -> PDFSource {
     try #require(pairing.host == "127.0.0.1")
     let left = directory(), right = directory()
     try FileManager.default.createDirectory(at: left, withIntermediateDirectories: true)
@@ -125,6 +125,7 @@ func checkPDFTransfer(_ pairing: Pairing) async throws {
     try data.prefix(PDFSource.block + 67).write(to: partial)
     #expect(try await source.transfer(in: right, pairing: pairing, upload: false))
     #expect(try Data(contentsOf: destination) == data)
+    return source
 }
 
 @Test func highResolutionTilesUseTopLeftPageCoordinates() throws {

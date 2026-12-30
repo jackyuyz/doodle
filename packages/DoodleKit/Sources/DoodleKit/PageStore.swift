@@ -447,10 +447,28 @@ public struct ChangePacket: Codable, Sendable, Equatable {
 }
 
 public enum SyncError: Error {
-    case notShared, missingSequence, operationMismatch, invalidMessage, invalidPairing
+    case notShared, missingSequence, operationMismatch, invalidMessage, invalidPairing, historyMismatch
 }
 
 extension PageStore {
+    // A sequence alone cannot distinguish two different histories of the same length.
+    private static func handshake(_ db: Database, kind: String) throws -> RelayMessage {
+        let row = try Row.fetchOne(db, sql: "SELECT sequence, operation FROM receipts ORDER BY sequence DESC LIMIT 1")
+        return RelayMessage(kind: kind, seq: row?["sequence"] ?? 0, operation: row?["operation"])
+    }
+
+    func hello() throws -> RelayMessage {
+        guard room != nil else { throw SyncError.notShared }
+        return try queue.read { try Self.handshake($0, kind: "hello") }
+    }
+
+    static func check(at url: URL) throws -> RelayMessage {
+        guard FileManager.default.fileExists(atPath: url.path) else { return RelayMessage(kind: "check", seq: 0) }
+        var config = Configuration()
+        config.readonly = true
+        return try DatabaseQueue(path: url.path, configuration: config).read { try handshake($0, kind: "check") }
+    }
+
     public func cursor() throws -> Int {
         guard room != nil else { throw SyncError.notShared }
         return try queue.read { db in

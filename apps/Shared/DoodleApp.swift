@@ -194,7 +194,7 @@ final class Editor {
     var syncStatus: String {
         if !shared { return "Local only" }
         if paused { return "Paused" }
-        for value in ["Check connection", "Offline · retrying", "Connecting…", "Syncing…"] {
+        for value in ["History mismatch", "Check connection", "Offline · retrying", "Connecting…", "Syncing…"] {
             if states.values.contains(value) { return value }
         }
         return "Synced"
@@ -225,8 +225,35 @@ final class Editor {
 
     func switchPage(to pair: Pairing?) async {
         guard canNavigate else { return }
-        await openLibrary(LibraryLocation(root: Invitation.directory, pairing: pair))
-        if ready { UserDefaults.standard.set(shared, forKey: "openSharedPage") }
+        await openLibrary(LibraryLocation(root: location.root, pairing: pair))
+        if ready && location.root == Invitation.directory { UserDefaults.standard.set(shared, forKey: "openSharedPage") }
+    }
+
+    /// Check the proposed route before replacing the only saved invitation.
+    /// Keep the open store, undo stack and offline preference on an address change.
+    func connectRelay(_ code: String, replacingLibrary: Bool = false) async throws {
+        let candidate = try Pairing(code)
+        if let pairing, pairing.room != candidate.room, !replacingLibrary {
+            throw SyncError.invalidPairing
+        }
+        let next = LibraryLocation(root: location.root, pairing: candidate)
+        let sameLibrary = pairing?.room == candidate.room
+        let id = shared && sameLibrary ? currentID : (UserDefaults.standard.string(forKey: next.resumeKey)
+            .flatMap(UUID.init(uuidString:)) ?? Library.firstPage)
+        guard let catalog = next.catalogPair, let channel = next.channel(id) else { throw SyncError.invalidPairing }
+        try await catalog.verify(historyAt: next.catalog)
+        try await channel.verify(historyAt: next.url(id))
+        try Task.checkCancellation()
+        guard canNavigate else { throw PageError.staleEdit }
+        pairing = try Invitation.save(code, directory: next.root)
+        if sameLibrary {
+            if shared {
+                location = next
+                startSync()
+            }
+        } else {
+            await switchPage(to: candidate)
+        }
     }
 
     func navigate(to id: UUID) async {
@@ -405,6 +432,10 @@ final class Editor {
                     if done { return }
                 } catch {
                     guard !Task.isCancelled, self?.preparationID == token else { return }
+                    if case SyncError.historyMismatch = error {
+                        self?.states[.otherPages] = "History mismatch"
+                        return
+                    }
                     self?.states[.otherPages] = error is URLError ? "Offline · retrying" : "Check connection"
                 }
                 try? await Task.sleep(for: .seconds(delay))
@@ -445,6 +476,7 @@ final class Editor {
                 offline.checked.insert(currentID)
                 if offline.pages.insert(currentID).inserted { offline.save(location) }
             }
+        case .historyMismatch: states[stream] = "History mismatch"
         case .rejected: states[stream] = "Check connection"
         case .received(let update):
             if stream == .catalog { acceptCatalog(update); return }

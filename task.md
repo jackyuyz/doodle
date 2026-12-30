@@ -139,3 +139,9 @@
 - Added [plain text boxes](apps/Shared/TextBlocks.swift), selection controls, Mac shortcuts, grouped undo and restore. [DoodleKit](packages/DoodleKit/Sources/DoodleKit/TextBlock.swift) merges text separately from placement and deletion. Updated PDF export, thumbnails, AI placement, XcodeGen output and the [specification](SPEC.md).
 - Passed 22 DoodleKit tests, 33 macOS host tests and 13 portrait iPad simulator tests. The iPad simulator Release build compiled. See [M8](docs/M8.md) for the automated checks.
 - Built and launched matching signed development versions on the M4 iPad Pro and Mac using the existing pairing. The tester confirmed all three checks in the [physical review](docs/M8.md#physical-review) passed.
+
+## 2026-12-30 · Feature · Verify relay changes and restore shared journals
+
+- Added [address changes and pairing verification](apps/Shared/SyncPanel.swift) on iPad and Mac, optional local host names and [last-receipt checks](packages/DoodleKit/Sources/DoodleKit/Sync.swift) for page and catalog sync. Updated [SPEC.md](SPEC.md) and the [setup guide](README.md).
+- Added [relay snapshots, verification and restore](services/sync-server/archive.ts), startup checks for incomplete state and a [recovery drill](services/sync-server/integration.sh) with offline edits and PDF blocks.
+- Passed TypeScript checks, five relay tests, 22 DoodleKit tests and 34 macOS host tests. The iPad simulator passed 14 regression cases and two focused pairing checks. See [M9](docs/M9.md) for evidence. Physical network changes and independent hosting remain open. The regular relay and device builds stayed in place.

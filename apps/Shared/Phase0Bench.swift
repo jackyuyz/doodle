@@ -203,7 +203,7 @@ private func stroke(_ n: Int) -> PKStroke {
         switch event {
         case .received(let page): latest = page
         case .synced: connected = true
-        case .rejected: error = true
+        case .rejected, .historyMismatch: error = true
         default: break
         }
     }
