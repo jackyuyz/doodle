@@ -209,6 +209,9 @@ public actor PageStore {
                                    ink: fields.ink, count: index.positions.count),
            let change = try delta.apply(to: &next, index: index, doc: document, ink: fields.ink, order: fields.order) {
             if delta.textChanged { next.text = try document.text(obj: fields.text) }
+            for key in delta.boxes {
+                next.setBlock(try TextBlock.read(key, from: document))
+            }
             for key in delta.notes {
                 guard let id = UUID(uuidString: String(key.dropFirst(3))) else { throw PageError.invalidDocument }
                 next.annotations[id] = try Self.note(key, in: document, pageID: page.id)
@@ -248,6 +251,9 @@ public actor PageStore {
             metadata[String(key.dropFirst(8))] = value
         }
         if !metadata.isEmpty { result.library = try Library(fields: metadata) }
+        for key in doc.keys(obj: .ROOT) where key.hasPrefix(TextBlock.prefix) {
+            result.setBlock(try TextBlock.read(key, from: doc))
+        }
         for key in doc.keys(obj: .ROOT) where Annotation.isNoteKey(key) {
             guard let note = try note(key, in: doc, pageID: id) else { throw PageError.invalidDocument }
             result.annotations[note.id] = note
@@ -282,6 +288,11 @@ public actor PageStore {
         do {
             let fields = try Self.fields(branch)
             if next.text != base.text { try branch.updateText(obj: fields.text, value: next.text) }
+            if next.textBlocks != base.textBlocks {
+                for (id, block) in next.textBlocks where block != base.textBlocks[id] {
+                    try block.write(from: base.textBlocks[id], to: branch)
+                }
+            }
             var indexChange = InkIndex.Change.unchanged
             if next.inkVersion != base.inkVersion {
                 if !concurrent, page.inkVersion == base.inkVersion,

@@ -132,3 +132,10 @@
 
 - Updated the [M7 device review](docs/M7.md#physical-device-review-for-pdf-selection) with the tester’s follow-up on the preview and live AI request. Preserved the earlier launch and timeout observations.
 - Checked the review against the test steps and verified local documentation links. No app code changed, so the automated suites were not rerun.
+
+## 2026-12-30 · Feature · Add writing tools and movable text boxes
+
+- Added [iPad brush preferences and controls](apps/iPad/InkTools.swift) for colored pens, translucent highlighters and adjustable widths. Reused PencilKit storage and the dense-page overlay.
+- Added [plain text boxes](apps/Shared/TextBlocks.swift), selection controls, Mac shortcuts, grouped undo and restore. [DoodleKit](packages/DoodleKit/Sources/DoodleKit/TextBlock.swift) merges text separately from placement and deletion. Updated PDF export, thumbnails, AI placement, XcodeGen output and the [specification](SPEC.md).
+- Passed 22 DoodleKit tests, 33 macOS host tests and 13 portrait iPad simulator tests. The iPad simulator Release build compiled. See [M8](docs/M8.md) for the automated checks.
+- Built and launched matching signed development versions on the M4 iPad Pro and Mac using the existing pairing. The tester confirmed all three checks in the [physical review](docs/M8.md#physical-review) passed.

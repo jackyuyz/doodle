@@ -1,6 +1,6 @@
 # Doodle
 
-Phase 1 is underway. [M7](docs/M7.md) adds offline downloads and PDF workbooks. [M6](docs/M6.md) adds notebook management and separate pages. [M5](docs/M5.md) covers incremental ink edits, tiled rendering, spatial selection, undo, checkpoint recovery and device measurements. See the [benchmark guide](tools/phase1/README.md) to reproduce the results.
+Phase 1 is underway. [M8](docs/M8.md) adds iPad writing tools and movable text boxes on both devices. [M7](docs/M7.md) adds offline downloads and PDF workbooks. [M6](docs/M6.md) adds notebook management and separate pages. [M5](docs/M5.md) covers incremental ink edits, tiled rendering, spatial selection, undo, checkpoint recovery and device measurements. See the [benchmark guide](tools/phase1/README.md) to reproduce the results.
 
 Native iPad and Mac notebook experiment. See the [Phase 0 acceptance summary](docs/Phase0.md). [M1](docs/M1.md) covers local editing. [M2](docs/M2.md) covers live sync and offline merging for P0-3 and P0-4 of the [specification](SPEC.md). [M3](docs/M3.md) adds OpenAI key setup and selected-ink explanations for P0-5 and P0-6. [M4](docs/M4.md) adds anchored explanations and editable formulas for P0-7.
 
@@ -12,6 +12,12 @@ Open `Doodle.xcodeproj` in Xcode 27.3 and select **DoodlePad** (iPadOS 27+) or *
 - The page menu includes a synthetic parabola, stroke IDs and native ink file transfer. Export a drawing on one device and import it on the other to append the ink. The ink file omits text, AI notes and history. Mac displays ink and supports typed edits.
 - Open the library from the notebook title at the top left. Choose **New Notebook** or **New Page**. Use the row menu to rename, reorder or move an item to **Trash**. Use **Restore** there to bring it back. The footer arrows turn pages.
 - Wait for **Saved locally** before terminating. Each device keeps its own local library. Pairing opens a separate shared library. Neither path requires an OpenAI key.
+
+## Writing and placing text
+
+- On iPad, choose **Pen** or **Highlighter**. Tap the color dot or tap the active tool again. Choose a swatch or use the color picker, select a width and tap **Done**. Each brush remembers its own settings on this iPad.
+- On either device, choose **Text** (Aa). Tap or click the writing area to place a text box, or select an existing one. Drag the four-way arrow to move it and the horizontal arrows to change its width. Use the checkmark to finish or the trash icon to delete. Select **Page Options → Restore Text Box** to recover deleted text on that page.
+- On Mac, press **⇧⌘T** for Text, **⌥⌘L** for Lasso and **Esc** to finish a text box. The original text area above the canvas remains editable. Update both clients before using text boxes in a shared notebook, including for export.
 
 ## PDF workbooks and offline copies
 

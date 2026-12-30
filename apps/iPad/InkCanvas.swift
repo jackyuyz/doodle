@@ -23,7 +23,7 @@ struct WritingSurface: View {
     }
 
     var body: some View {
-        let overlay = (editor.tool == .pen || editor.tool == .pdf) && (editor.strokeActive ? dense : editor.strokeCount >= Self.threshold)
+        let overlay = (editor.tool.isBrush || editor.tool == .pdf || editor.tool == .text) && (editor.strokeActive ? dense : editor.strokeCount >= Self.threshold)
         ZStack {
             if overlay {
                 TiledInk(page: editor.page, preview: editor.initialInk) {
@@ -110,18 +110,23 @@ struct InkCanvas: UIViewRepresentable {
             coordinator.displayed = page.inkVersion
             view.drawing = page.drawing
         }
-        guard context.coordinator.activeTool != editor.tool else { return }
-        context.coordinator.activeTool = editor.tool
-        switch editor.tool {
-        case .pen: view.tool = PKInkingTool(.pen, color: .black, width: 3)
+        let tool = editor.tool
+        let brush = editor.brushes[tool]
+        guard !editor.strokeActive, coordinator.activeTool != tool || coordinator.activeBrush != brush else { return }
+        coordinator.activeTool = tool
+        coordinator.activeBrush = brush
+        switch tool {
+        case .pen, .highlighter:
+            if let brush { view.tool = brush.inkingTool(for: tool) }
         case .erase: view.tool = PKEraserTool(.vector)
-        case .lasso, .pdf: break // The overlay owns selection in page coordinates.
+        case .lasso, .pdf, .text: break // The overlay owns selection in page coordinates.
         }
     }
 
     final class Coordinator: NSObject, PKCanvasViewDelegate {
         let editor: Editor
         var activeTool: Tool?
+        var activeBrush: BrushStyle?
         var loaded = false
         var displayed: UUID?
         let overlay: Bool

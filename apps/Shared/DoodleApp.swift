@@ -33,10 +33,12 @@ struct DoodleApp: App {
 }
 
 enum Tool: String, CaseIterable {
-    case pen = "Pen", lasso = "Lasso", erase = "Stroke Eraser", pdf = "Select PDF"
+    case pen = "Pen", highlighter = "Highlighter", text = "Text", lasso = "Lasso", erase = "Stroke Eraser", pdf = "Select PDF"
     var icon: String {
         switch self {
         case .pen: "pencil.tip"
+        case .highlighter: "highlighter"
+        case .text: "textformat"
         case .lasso: "lasso"
         case .erase: "eraser"
         case .pdf: "rectangle.dashed"
@@ -74,6 +76,9 @@ final class Editor {
 
     private(set) var saving = false
     private(set) var failure: String?
+    #if os(iOS)
+    let brushes = BrushPreferences()
+    #endif
     var tool = Tool.pen {
         didSet {
             pdfRegion = nil
@@ -141,6 +146,7 @@ final class Editor {
     private enum Action {
         case ink(InkHistoryEntry)
         case annotation(AnnotationEdit)
+        case block(before: TextBlock?, after: TextBlock, group: UUID)
 
         @MainActor var ready: Bool {
             if case let .ink(entry) = self { return entry.edit != nil }
@@ -479,6 +485,23 @@ final class Editor {
         save()
     }
 
+    func editBlock(_ value: TextBlock, on pageID: UUID, group: UUID = UUID()) {
+        guard page.id == pageID, ready, !switching, !applying, available, pageVisible else { return }
+        let before = page.textBlocks[value.id]
+        guard before != value else { return }
+        // Consecutive typing in one focus session is one toolbar undo. Never
+        // group across a peer's edit, a geometry change or another action.
+        if case let .block(first, last, token) = past.last, token == group, last == before {
+            past.removeLast()
+            if first != value { record(.block(before: first, after: value, group: group)) }
+            else { future.removeAll() }
+        } else {
+            record(.block(before: before, after: value, group: group))
+        }
+        page.setBlock(value)
+        save()
+    }
+
     func changeInk(_ next: PKDrawing) {
         guard ready, !switching, available, next != page.drawing else { return }
         record(.ink(InkHistoryEntry(before: page.drawing, after: next)))
@@ -521,6 +544,13 @@ final class Editor {
             guard let edit = entry.edit else { return }
             guard let result = edit.applied(to: page.drawing, undo: undo) else { blockedUndo = true; return }
             replaceInk(result)
+        case let .block(before, after, _):
+            var hidden = after
+            hidden.deleted = true
+            let prior = before ?? hidden
+            guard page.textBlocks[after.id] == (undo ? after : prior) else { blockedUndo = true; return }
+            page.setBlock(undo ? prior : after)
+            save()
         case .annotation(let edit):
             do { try await write(edit, undo: undo) }
             catch { blockedUndo = true; return }
@@ -742,22 +772,22 @@ struct Notebook: View {
             .disabled(!editor.canNavigate)
             Spacer()
             #if os(iOS)
-            ForEach(Tool.allCases.filter { $0 != .pdf || editor.background != nil }, id: \.self) { tool in
-                Button { editor.selected.removeAll(); editor.tool = tool == .pdf && editor.tool == .pdf ? .pen : tool } label: {
-                    Label(tool.rawValue, systemImage: tool.icon)
-                        .labelStyle(.iconOnly)
-                        .font(.system(size: 19, weight: .medium))
-                        .frame(width: 44, height: 40)
-                        .background(editor.tool == tool ? accent : .clear, in: Capsule())
-                        .foregroundStyle(editor.tool == tool ? .white : .primary)
-                }.accessibilityLabel(tool.rawValue).accessibilityIdentifier(tool.icon).help(tool.rawValue)
-            }
+            InkToolbar(editor: editor, accent: accent)
+                .disabled(editor.strokeActive || !editor.available)
             #else
+            Button("Text", systemImage: "textformat") {
+                editor.selected.removeAll()
+                editor.tool = editor.tool == .text ? .pen : .text
+            }
+            .font(.title3).foregroundStyle(editor.tool == .text ? accent : Color.primary)
+            .accessibilityIdentifier("textformat").help("Add or edit text boxes")
+            .keyboardShortcut("t", modifiers: [.command, .shift])
             Button("Lasso", systemImage: "lasso") {
                 editor.selected.removeAll()
                 editor.tool = editor.tool == .lasso ? .pen : .lasso
             }
             .font(.title3).foregroundStyle(editor.tool == .lasso ? accent : Color.primary)
+            .keyboardShortcut("l", modifiers: [.command, .option])
             .accessibilityIdentifier("lasso").help("Drag around ink or click a stroke")
             if editor.background != nil {
                 Button("Select PDF", systemImage: "rectangle.dashed") {
@@ -794,6 +824,18 @@ struct Notebook: View {
                     Menu("AI Notes", systemImage: "sparkles") {
                         ForEach(editor.page.orderedAnnotations) { note in
                             Button(String(note.content.prefix(42))) { editor.openAnnotation = note }
+                        }
+                    }
+                }
+                let removed = editor.page.textBlocks.values.filter(\.deleted).sorted { $0.id.uuidString < $1.id.uuidString }
+                if !removed.isEmpty {
+                    Menu("Restore Text Box", systemImage: "arrow.uturn.backward") {
+                        ForEach(removed) { block in
+                            Button(block.text.isEmpty ? "Empty text box" : String(block.text.prefix(42))) {
+                                guard var current = editor.page.textBlocks[block.id], current.deleted else { return }
+                                current.deleted = false
+                                editor.editBlock(current, on: editor.page.id)
+                            }
                         }
                     }
                 }
@@ -927,14 +969,17 @@ struct Sheet: View {
                 if editor.tool == .lasso {
                     SelectionSurface(editor: editor)
                 } else {
-                    WritingSurface(editor: editor).allowsHitTesting(editor.tool != .pdf)
+                    WritingSurface(editor: editor).allowsHitTesting(editor.tool != .pdf && editor.tool != .text)
                 }
                 #else
                 TiledInk(page: editor.page, selectionEditor: editor.tool == .lasso ? editor : nil,
                          preview: editor.initialInk) { _ in editor.finishPreview() }
                 if editor.tool == .lasso { MacLasso(editor: editor) }
                 #endif
-                AnnotationLayer(editor: editor).allowsHitTesting(editor.tool != .pdf)
+                TextBlockLayer(editor: editor)
+                    .allowsHitTesting(editor.tool == .text)
+                    .zIndex(editor.tool == .text ? 1 : 0)
+                AnnotationLayer(editor: editor).allowsHitTesting(editor.tool != .pdf && editor.tool != .text)
                 if editor.tool == .pdf, let pdf = editor.background {
                     PDFRegionPicker(editor: editor, background: pdf)
                 }

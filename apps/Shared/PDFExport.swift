@@ -22,7 +22,7 @@ enum PageArtwork {
     /// PDF contexts have a bottom-left origin. The ink surface occupies the
     /// bottom 896 points, with the same top margin as the interactive editor.
     @discardableResult static func draw(_ page: Page, item: Library.Item, folder: URL,
-                                       context: CGContext, scale: CGFloat) throws -> Int {
+                                       context: CGContext, scale: CGFloat) throws -> [(String, Int)] {
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(sheet)
         try item.background?.draw(in: folder, context: context)
@@ -39,6 +39,11 @@ enum PageArtwork {
             guard let pixels else { throw PDFExportError.failed }
             context.draw(pixels, in: CGRect(x: region.minX, y: bounds.height - region.maxY,
                                              width: region.width, height: region.height))
+        }
+        var overflow = [(page.text, shown)]
+        for block in page.visibleBlocks {
+            let used = text(block.text, in: boxRect(block), context: context, size: 18)
+            if used < block.text.utf16.count { overflow.append((block.text, used)) }
         }
         for (index, placement) in page.placements().enumerated() {
             let center = CGPoint(x: placement.rect.midX, y: bounds.height - placement.rect.midY)
@@ -63,7 +68,13 @@ enum PageArtwork {
             text(label, in: box.insetBy(dx: 6, dy: 4), context: context, size: 12, white: true)
             context.restoreGState()
         }
-        return shown
+        return overflow
+    }
+
+    static func boxRect(_ block: TextBlock) -> CGRect {
+        let frame = block.frame.insetBy(dx: 9, dy: 8)
+        return CGRect(x: frame.minX, y: PDFBackground.surface.height - frame.maxY,
+                      width: frame.width, height: frame.height)
     }
 
     @discardableResult static func text(_ value: String, in rect: CGRect, context: CGContext,
@@ -141,23 +152,29 @@ private actor PDFWriter {
     func add(_ page: Page, item: Library.Item, number: Int, folder: URL) throws {
         try autoreleasepool {
             context.beginPDFPage(nil)
-            let shown: Int
+            let sections: [(String, Int)]
             do {
                 defer { context.endPDFPage() }
-                shown = try PageArtwork.draw(page, item: item, folder: folder, context: context, scale: 2)
+                sections = try PageArtwork.draw(page, item: item, folder: folder, context: context, scale: 2)
             }
-            var offset = shown
-            let full = page.text as NSString
-            while offset < full.length {
-                try Task.checkCancellation()
-                context.beginPDFPage(nil)
-                defer { context.endPDFPage() }
-                header("Page \(number)    /    Notes continued")
-                let length = PageArtwork.text(full.substring(from: offset),
-                    in: CGRect(x: 48, y: 48, width: 672, height: 888), context: context)
-                guard length > 0 else { throw PDFExportError.failed }
-                offset += length
+            for (string, shown) in sections {
+                try continuation(string, from: shown, number: number)
             }
+        }
+    }
+
+    private func continuation(_ string: String, from shown: Int, number: Int) throws {
+        var offset = shown
+        let full = string as NSString
+        while offset < full.length {
+            try Task.checkCancellation()
+            context.beginPDFPage(nil)
+            defer { context.endPDFPage() }
+            header("Page \(number)    /    Notes continued")
+            let length = PageArtwork.text(full.substring(from: offset),
+                in: CGRect(x: 48, y: 48, width: 672, height: 888), context: context)
+            guard length > 0 else { throw PDFExportError.failed }
+            offset += length
         }
     }
 

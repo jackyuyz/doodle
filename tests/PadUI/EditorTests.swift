@@ -212,6 +212,7 @@ import XCTest
         check(11)
         draw(0.72)
         check(12)
+        app.buttons["highlighter"].tap()
         draw(0.78)
         check(13)
         app.buttons["undoInk"].tap()
@@ -540,6 +541,129 @@ extension EditorTests {
         note.tap()
         XCTAssertTrue(app.textViews["latexSource"].waitForExistence(timeout: 4))
         XCTAssertEqual(app.textViews["latexSource"].value as? String, #"m=\frac{6-2}{3-1}=2"#)
+    }
+
+    func testTextBoxesOnPDF() {
+        let app = openWorkbook()
+        let tool = app.buttons["textformat"]
+        let field = app.textViews["textBoxEditor"]
+        let placed = app.staticTexts.matching(identifier: "placedText").firstMatch
+        func capture(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        func drag(_ name: String, _ dx: CGFloat, _ dy: CGFloat) {
+            let handle = app.descendants(matching: .any)[name].firstMatch
+            XCTAssertTrue(handle.waitForExistence(timeout: 4))
+            let start = handle.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.12, thenDragTo: start.withOffset(.init(dx: dx, dy: dy)),
+                        withVelocity: .slow, thenHoldForDuration: 0)
+        }
+        tool.tap()
+        app.coordinate(withNormalizedOffset: .init(dx: 0.31, dy: 0.38)).tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("Slope = 2")
+        let before = field.frame
+        drag("MoveBox", 64, 48)
+        XCTAssertGreaterThan(field.frame.minX, before.minX + 35)
+        drag("ResizeBox", 88, 0)
+        XCTAssertGreaterThan(field.frame.width, before.width + 45)
+        let inner = field.frame
+        capture("Text box actions")
+        app.buttons["finishBox"].tap()
+        XCTAssertTrue(placed.waitForExistence(timeout: 4))
+        XCTAssertEqual(placed.label, "Slope = 2")
+        // TextEditor has four points of horizontal padding on each side.
+        // Compare identical outer bounds before deletion and after relaunch.
+        let after = placed.frame
+        XCTAssertEqual(after.midX, inner.midX, accuracy: 1)
+        XCTAssertEqual(after.width, inner.width + 8, accuracy: 1)
+        placed.tap()
+        app.buttons["deleteBox"].tap()
+        XCTAssertTrue(placed.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["undoInk"].wait(for: \.isEnabled, toEqual: true, timeout: 4))
+        app.buttons["undoInk"].tap()
+        XCTAssertTrue(placed.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["saveState"].wait(for: \.label, toEqual: "Saved locally", timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(placed.waitForExistence(timeout: 10))
+        XCTAssertEqual(placed.label, "Slope = 2")
+        XCTAssertEqual(placed.frame, after)
+        capture("Reopened worksheet with text")
+    }
+
+    func testBrushPaletteAndPDFPreview() throws {
+        let app = openWorkbook()
+        let count = app.staticTexts["inkCount"]
+        let palette = app.buttons["brushStyle"]
+        func check(_ text: String) {
+            XCTAssertTrue(count.wait(for: \.label, toEqual: text, timeout: 5))
+            XCTAssertTrue(app.staticTexts["saveState"].wait(for: \.label, toEqual: "Saved locally", timeout: 5))
+        }
+        func drag(_ from: CGVector, _ to: CGVector) {
+            app.coordinate(withNormalizedOffset: from).press(forDuration: 0.08,
+                thenDragTo: app.coordinate(withNormalizedOffset: to), withVelocity: .slow, thenHoldForDuration: 0)
+        }
+        func capture(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        XCTAssertEqual(palette.value as? String, "Black, 3 pt")
+        palette.tap()
+        app.buttons["inkBlue"].tap()
+        app.buttons["width-6.0"].tap()
+        capture("Pen palette")
+        app.buttons["brushDone"].tap()
+        XCTAssertEqual(palette.value as? String, "Blue, 6 pt")
+        drag(.init(dx: 0.28, dy: 0.54), .init(dx: 0.64, dy: 0.54))
+        check("1 stroke")
+        app.buttons["highlighter"].tap()
+        XCTAssertEqual(palette.value as? String, "Yellow, 18 pt")
+        app.buttons["highlighter"].tap()
+        app.buttons["inkPink"].tap()
+        app.buttons["width-28.0"].tap()
+        capture("Highlighter palette")
+        app.buttons["brushDone"].tap()
+        drag(.init(dx: 0.28, dy: 0.492), .init(dx: 0.74, dy: 0.492))
+        check("2 strokes")
+        app.buttons["undoInk"].tap()
+        check("1 stroke")
+        app.buttons["redoInk"].tap()
+        check("2 strokes")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(palette.waitForExistence(timeout: 10))
+        check("2 strokes")
+        XCTAssertEqual(palette.value as? String, "Blue, 6 pt")
+        app.buttons["highlighter"].tap()
+        XCTAssertEqual(palette.value as? String, "Pink, 28 pt")
+        capture("Highlight across the printed exercise")
+        app.buttons["rectangle.dashed"].tap()
+        drag(.init(dx: 0.21, dy: 0.42), .init(dx: 0.76, dy: 0.67))
+        app.buttons["askAI"].tap()
+        XCTAssertTrue(app.switches["includeInk"].firstMatch.waitForExistence(timeout: 6))
+        capture("Reopened colored ink in PDF crop")
+        let preview = app.descendants(matching: .any)["inkPreview"].firstMatch
+        let bitmap = try XCTUnwrap(preview.screenshot().image.cgImage)
+        let w = 320, h = 200
+        let context = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+            bytesPerRow: 4 * w, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.draw(bitmap, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let bytes = try XCTUnwrap(context.data?.assumingMemoryBound(to: UInt8.self))
+        var blue = 0, pink = 0
+        for pixel in stride(from: 0, to: w * h * 4, by: 4) {
+            let r = Int(bytes[pixel]), g = Int(bytes[pixel + 1]), b = Int(bytes[pixel + 2])
+            if b > r + 80 && b > g + 60 { blue += 1 }
+            if r > g + 30 && b > g + 10 { pink += 1 }
+        }
+        XCTAssertGreaterThan(blue, 80)
+        XCTAssertGreaterThan(pink, blue)
     }
 
     func testPDFInkHandoff() throws {

@@ -980,6 +980,17 @@ import CryptoKit
     #expect(b.page.annotations[math.id]?.content == "y=x^2")
     await a.navigate(to: first)
     try await waitFor { a.page.drawing.strokes.count == count && a.syncStatus == "Synced" }
+    var box = TextBlock(placement: .init(x: 270, y: 500), text: "Velocity")
+    a.editBlock(box, on: first)
+    try await waitFor { b.page.textBlocks[box.id] == box && a.canNavigate }
+    box.text += " in m/s"
+    b.editBlock(box, on: first)
+    try await waitFor { a.page.textBlocks[box.id] == box && b.canNavigate }
+    await a.replay(undo: true)
+    #expect(a.blockedUndo && a.page.textBlocks[box.id] == box)
+    await b.replay(undo: true)
+    try await waitFor { a.page.textBlocks[box.id]?.text == "Velocity" }
+    #expect(a.page.drawing.strokes.count == count && a.page.annotations[math.id] != nil)
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["DOODLE_M4_TEST_PAIR"] != nil))
@@ -1176,6 +1187,8 @@ extension HostTests {
     let region = try #require(PDFRegion(background: pdf, rect: rect))
     let clean = try InkSnapshot(page: editor.page, background: pdf, folder: route.assets, region: region)
     editor.setText("private draft")
+    editor.editBlock(TextBlock(placement: .init(x: 104, y: 104), text: "private draft"), on: editor.page.id)
+    try #require(try InkSnapshot(page: editor.page, background: pdf, folder: route.assets, region: region).png == clean.png)
     editor.changeInk(SampleInk.parabola())
     for _ in 0..<200 where !editor.canNavigate { try await Task.sleep(for: .milliseconds(10)) }
     let snap = try InkSnapshot(page: editor.page, background: pdf, folder: route.assets, region: region)
@@ -1223,4 +1236,89 @@ extension HostTests {
     await editor.navigate(to: editor.pages[1].id)
     #expect(!snap.canAttach(to: editor.page, background: editor.background))
     await #expect(throws: PageError.staleEdit) { try await editor.apply(.insertPDF(note, reviewed: region, ink: snap.drawing)) }
+}
+
+@Test @MainActor func coloredInkSurvivesSyncMoveAndPDFExport() async throws {
+    func line(y: CGFloat, size: CGFloat, ink: PKInk) -> PKStroke {
+        let points = (0...10).map { i in
+            PKStrokePoint(location: CGPoint(x: 90 + 12 * CGFloat(i), y: y), timeOffset: Double(i) * 0.01,
+                          size: CGSize(width: size, height: size), opacity: 1, force: 0.7,
+                          azimuth: 0, altitude: .pi / 2)
+        }
+        return PKStroke(ink: ink, path: PKStrokePath(controlPoints: points, creationDate: Date()))
+    }
+    let pen = line(y: 100, size: 6, ink: PKInk(.pen, color: .blue))
+    let marker = line(y: 180, size: 28, ink: PKInk(.marker, color: .yellow))
+    let room = UUID(), remote = database()
+    let a = try PageStore(url: database(), room: room)
+    let b = try PageStore(url: remote, room: room)
+    var page = await a.load()
+    page.drawing = PKDrawing(strokes: [pen, marker])
+    for sequence in 1...2 {
+        if sequence == 2 { page.drawing = page.moving([marker.id], by: CGSize(width: 0, height: 25)) }
+        page.revision = try await a.commit(page)
+        let packet = try #require(try await a.pending().first)
+        try await b.receive(packet, sequence: sequence)
+        try await a.receive(packet, sequence: sequence)
+    }
+    let copy = try await PageStore(url: remote, room: room).load()
+    let strokes = copy.drawing.strokes
+    #expect(strokes.map(\.id) == [pen.id, marker.id])
+    #expect(strokes.map(\.ink.inkType) == [.pen, .marker])
+    #expect(strokes.map { $0.path[0].size.width } == [6, 28])
+    #expect(strokes.last?.transform.ty == 25)
+    let route = LibraryLocation(root: URL.temporaryDirectory.appending(path: UUID().uuidString), pairing: nil)
+    let editor = Editor()
+    await editor.openLibrary(route)
+    editor.changeInk(copy.drawing)
+    for _ in 0..<200 where !editor.canNavigate { try await Task.sleep(for: .milliseconds(10)) }
+    let exported = try await PDFSelection(editor: editor, whole: false).pdf()
+    let pdf = PDFKit.PDFDocument(data: exported)
+    let sheet = try #require(pdf?.page(at: 0)?.pageRef)
+    let bitmap = try #require(CGContext(data: nil, width: 768, height: 1024, bitsPerComponent: 8,
+        bytesPerRow: 768 * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    bitmap.drawPDFPage(sheet)
+    let pixels = try #require(bitmap.data?.assumingMemoryBound(to: UInt8.self))
+    let blue = (768 * (128 + 100) + 150) * 4
+    let yellow = (768 * (128 + 205) + 150) * 4
+    #expect(pixels[blue] < 100 && pixels[blue + 2] > 160)
+    #expect(pixels[yellow] > 180 && pixels[yellow + 1] > 180 && pixels[yellow + 2] < 235)
+}
+
+@Test @MainActor func textBoxUndoAndExport() async throws {
+    let route = LibraryLocation(root: URL.temporaryDirectory.appending(path: UUID().uuidString), pairing: nil)
+    let editor = Editor()
+    await editor.openLibrary(route)
+    let page = editor.page.id
+    func saved() async throws {
+        for _ in 0..<200 where !editor.canNavigate { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(editor.canNavigate)
+    }
+    editor.setText("Heading")
+    var box = TextBlock(placement: .init(x: 72, y: 125), text: "Velocity")
+    let session = UUID()
+    editor.editBlock(box, on: page, group: session)
+    box.text += " in m/s"
+    editor.editBlock(box, on: page, group: session)
+    try await saved()
+    await editor.replay(undo: true)
+    try await saved()
+    #expect(editor.page.visibleBlocks.isEmpty && editor.page.text == "Heading")
+    await editor.replay(undo: false)
+    try await saved()
+    #expect(editor.page.visibleBlocks == [box])
+    let long = TextBlock(placement: .init(x: 170, y: 847),
+                         text: String(repeating: "Exercise notes ", count: 20) + "Last line")
+    editor.editBlock(long, on: page)
+    var removed = TextBlock(placement: .init(x: 10, y: 10), text: "Removed")
+    editor.editBlock(removed, on: page)
+    removed.deleted = true
+    editor.editBlock(removed, on: page)
+    try await saved()
+    let data = try await PDFSelection(editor: editor, whole: false).pdf()
+    let pdf = PDFKit.PDFDocument(data: data)
+    let text = try #require(pdf?.string)
+    #expect(pdf?.pageCount == 2)
+    #expect(text.contains("Heading") && text.contains("Velocity in m/s") && text.contains("Last line"))
+    #expect(!text.contains("Removed"))
 }

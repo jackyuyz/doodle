@@ -100,11 +100,19 @@ struct ResolvedInk {
     var tail = [UUID]()
     var removed = [Range<Int>]()
     var notes = Set<String>()
+    var boxes = Set<String>()
 
     init?(_ patches: [Patch], text: ObjId, order: ObjId, ink: ObjId, count: Int) {
         var length = count
         for patch in patches {
+            if let first = patch.path.first, first.obj == .ROOT,
+               case let .Key(key) = first.prop, key.hasPrefix(TextBlock.prefix) {
+                boxes.insert(key)
+                continue
+            }
             switch patch.action {
+            case let .Put(obj, .Key(key), _) where obj == .ROOT && key.hasPrefix(TextBlock.prefix):
+                boxes.insert(key)
             case let .SpliceText(obj, _, _, _) where obj == text:
                 textChanged = true
             case let .DeleteSeq(seq) where seq.obj == text:

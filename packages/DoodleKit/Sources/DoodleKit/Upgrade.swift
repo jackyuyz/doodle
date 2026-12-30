@@ -85,7 +85,7 @@ extension PageStore {
         let baseline = await prior.load()
         for candidate in [current, baseline] {
             guard page.id == candidate.id, page.frontier == candidate.frontier,
-                  page.revision == candidate.revision, page.text == candidate.text,
+                  page.revision == candidate.revision, page.text == candidate.text, page.textBlocks == candidate.textBlocks,
                   page.annotations == candidate.annotations, page.hiddenConflicts == candidate.hiddenConflicts,
                   page.pendingAssets == candidate.pendingAssets,
                   page.drawing.strokes.elementsEqual(candidate.drawing.strokes, by: {

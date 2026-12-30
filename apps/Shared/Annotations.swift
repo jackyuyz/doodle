@@ -20,6 +20,7 @@ extension Page {
         let groups = Dictionary(grouping: notes.values, by: \.sourceIDs)
         let regions = Set(notes.values.compactMap(\.pdfRegion).map(\.rect))
         occupied.append(contentsOf: regions)
+        occupied.append(contentsOf: visibleBlocks.map(\.frame))
         return notes.values.sorted { $0.id.uuidString < $1.id.uuidString }.map { note in
             let anchor = note.anchor(in: self)
             let box = anchor ?? note.originalBounds

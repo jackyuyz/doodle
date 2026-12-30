@@ -209,3 +209,98 @@ private func database() -> URL {
     #expect(try await rollback.pending() == [second])
     #expect(try await rollback.cursor() == 1)
 }
+
+@Test func textBlocksMergeAndRecoverWithoutMovingInk() async throws {
+    let room = UUID(), file = database()
+    let a = try PageStore(url: file, room: room)
+    let b = try PageStore(url: database(), room: room)
+    func deliver(_ source: PageStore, _ destination: PageStore, _ sequence: Int) async throws {
+        let packet = try #require(try await source.pending().first)
+        try await source.receive(packet, sequence: sequence)
+        try await destination.receive(packet, sequence: sequence)
+    }
+    var left = await a.load()
+    left.text = "Original heading"
+    var block = TextBlock(placement: .init(x: 32, y: 45), text: "x = 2")
+    left.setBlock(block)
+    let other = TextBlock(placement: .init(x: 999, y: 999), text: "untouched")
+    left.setBlock(other)
+    #expect(other.placement.x == 528 && other.placement.y == 848)
+    try await a.commit(left)
+    try await deliver(a, b, 1)
+    left = await a.load()
+    var right = await b.load()
+    let version = right.inkVersion
+    var moved = block
+    moved.placement = .init(x: 240, y: 330, width: 310)
+    moved.text = "解 " + moved.text
+    left.setBlock(moved)
+    block.text += " cm"
+    right.setBlock(block)
+    try await a.commit(left)
+    try await b.commit(right)
+    try await deliver(a, b, 2)
+    try await deliver(b, a, 3)
+    left = await a.load()
+    right = await b.load()
+    #expect(left.textBlocks == right.textBlocks)
+    #expect(right.inkVersion == version)
+    var merged = try #require(left.textBlocks[block.id])
+    #expect(merged.placement == moved.placement && merged.text == "解 x = 2 cm")
+    merged.deleted = true
+    left.setBlock(merged)
+    var edit = try #require(right.textBlocks[block.id])
+    edit.text += " ✅"
+    right.setBlock(edit)
+    try await a.commit(left)
+    try await b.commit(right)
+    try await deliver(a, b, 4)
+    try await deliver(b, a, 5)
+    try await a.checkpoint(force: true)
+    let reopened = try PageStore(url: file, room: room)
+    var copy = await reopened.load()
+    #expect(copy.visibleBlocks == [other] && copy.text == "Original heading")
+    var restored = try #require(copy.textBlocks[block.id])
+    #expect(restored.text == edit.text && restored.deleted)
+    restored.deleted = false
+    copy.setBlock(restored)
+    try await reopened.commit(copy)
+    try await deliver(reopened, b, 6)
+    let final = await b.load()
+    #expect(final.visibleBlocks.count == 2 && final.textBlocks[block.id] == restored)
+}
+
+@Test func simultaneousBoxDragsKeepOneWholePlacement() async throws {
+    let room = UUID(), leftURL = database(), rightURL = database()
+    let left = try PageStore(url: leftURL, room: room)
+    let right = try PageStore(url: rightURL, room: room)
+    let box = TextBlock(placement: .init(x: 40, y: 50), text: "initial")
+    var initial = await left.load()
+    initial.setBlock(box)
+    try await left.commit(initial)
+    let seed = try #require(try await left.pending().first)
+    try await left.receive(seed, sequence: 1)
+    try await right.receive(seed, sequence: 1)
+    var a = await left.load(), b = await right.load()
+    var first = box, second = box
+    first.placement = .init(x: 123.5, y: 340.25, width: 370)
+    second.placement = .init(x: 50.25, y: 126, width: 148)
+    a.setBlock(first)
+    b.setBlock(second)
+    try await left.commit(a)
+    try await right.commit(b)
+    let one = try #require(try await left.pending().first)
+    let two = try #require(try await right.pending().first)
+    for store in [left, right] {
+        try await store.receive(one, sequence: 2)
+        try await store.receive(two, sequence: 3)
+        #expect(try await store.receive(two, sequence: 3) == nil)
+    }
+    let p = await left.load(), q = await right.load()
+    #expect(p.textBlocks == q.textBlocks)
+    #expect(p.visibleBlocks == [first] || p.visibleBlocks == [second])
+    for url in [leftURL, rightURL] {
+        let recovered = try await PageStore(url: url, room: room).load()
+        #expect(recovered.textBlocks == p.textBlocks)
+    }
+}

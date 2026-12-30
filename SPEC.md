@@ -6,7 +6,7 @@
 **Project name:** Doodle  
 **Recommended GitHub repository:** `doodle`  
 **Primary platforms:** iPadOS and macOS  
-**Status:** [Phase 0](docs/Phase0.md) complete. Phase 1 is underway with [M5 ink performance and local recovery](docs/M5.md), [M6 notebook management and multi-page sync](docs/M6.md) and [M7 offline copies and PDF workbooks](docs/M7.md).
+**Status:** [Phase 0](docs/Phase0.md) complete. Phase 1 is underway with [M5 ink performance and local recovery](docs/M5.md), [M6 notebook management and multi-page sync](docs/M6.md), [M7 offline copies and PDF workbooks](docs/M7.md) and [M8 writing tools and text boxes](docs/M8.md).
 
 > An AI-native, local-first notebook where people and AI agents can read, write, and think together.
 
@@ -633,6 +633,8 @@ Deliver the release scope and workflow in Section 2.0. Expand the proven single 
 [M7](docs/M7.md) starts with per-device notebook downloads (P1-6) and multi-page PDF import (P1-7). Preserve one immutable source per file digest in each library. Map a stable page ID to its original PDF page number independently of display order. Keep ink and typed edits in page journals. Support a reference arriving before its asset, verify downloads before displaying them and distinguish uncached pages from blank paper.
 
 Render visible PDF regions at the current zoom and display scale. Let users preview pages and jump by notebook position. Export the current page or the visible notebook in its current order, including ink, typed text and saved AI notes. Make missing content explicit before saving. Keep the source intact and render saved formulas locally. Use a 100-page fixture for regression checks. For printed exercises, preview the exact cropped PNG and an editable question before sending. Anchor accepted explanations and formulas to that printed region, independently of handwriting and notebook order.
+
+[M8](docs/M8.md) adds iPad pen and highlighter settings and editable plain text boxes on both devices. Keep tool preferences local and preserve each stroke’s own ink attributes. Store each box’s text, placement and deletion state independently. Merge concurrent text edits at character level. Keep deleted boxes recoverable and the original page heading intact. Include visible boxes in thumbnails and exported PDFs. Exclude Doodle text from handwriting and PDF question images.
 
 ### Phase 2 — AI-native note-taking
 - Semantic Ink Engine, selective recognition, full-text search and optional natural circle gestures.
