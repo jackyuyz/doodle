@@ -127,3 +127,8 @@
 - Added [printed-region anchors](packages/DoodleKit/Sources/DoodleKit/Annotation.swift) for explanations and editable formulas, including placement, sync, undo, recovery and export. Passed 20 DoodleKit tests, 31 macOS host tests and eleven iPad simulator UI tests.
 - Added a [synthetic scan generator](tools/phase1/scan_fixture.py) and [memory measurements](apps/Shared/Phase0Bench.swift). Completed the scan trial on macOS, the iPad simulator and a physical M4 iPad Pro. Restored the signed regular build and reconnected the two devices. See [M7](docs/M7.md) for the evidence.
 - Reproduced invisible ink in dark mode and corrected [white-paper rendering](packages/DoodleKit/Sources/DoodleKit/Page.swift). Added preview pixel checks, longer image request timeouts and DNS error handling. Installed the signed fix on the physical iPad. Guided Access blocked remote launch, leaving the on-device preview check open. The live PDF question timed out.
+
+## 2026-12-30 · Docs · Record the M7 PDF question follow-up
+
+- Updated the [M7 device review](docs/M7.md#physical-device-review-for-pdf-selection) with the tester’s follow-up on the preview and live AI request. Preserved the earlier launch and timeout observations.
+- Checked the review against the test steps and verified local documentation links. No app code changed, so the automated suites were not rerun.
