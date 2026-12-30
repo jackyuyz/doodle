@@ -75,19 +75,7 @@ public actor PageStore {
                 try db.execute(sql: "INSERT INTO commits VALUES (0, ?, ?)", arguments: [UUID().uuidString, doc.save()])
                 return (doc, page, nil, false)
             }
-            guard first["revision"] as Int == 0 else { throw PageError.invalidDocument }
-            let last = try Int.fetchOne(db, sql: "SELECT max(revision) FROM commits") ?? 0
-            guard last < Int.max, try Int.fetchOne(db, sql: "SELECT count(*) FROM commits") == last + 1 else {
-                throw PageError.invalidDocument
-            }
-            if let checkpoint = try? Recovery.read(db),
-               let restored = try? Self.restore(checkpoint, in: db) {
-                return (checkpoint.document, restored, checkpoint.revision, false)
-            }
-            let doc = try Document(first["payload"] as Data)
-            let revision = try History.replay(db, into: doc)
-            let repair = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM recovery)") ?? false
-            return (doc, try Self.decode(doc, revision: revision), nil, repair)
+            return try Self.readExisting(db, first: first)
         }
         if let room = room ?? localID, room != page.id { throw PageError.invalidDocument }
         self.recoveredRevision = recovered
@@ -99,6 +87,36 @@ public actor PageStore {
     }
 
     public func load() -> Page { page }
+
+    /// Preview and export readers must never initialize blank journals or
+    /// compete with the live sync writer for a write transaction.
+    public static func snapshot(at url: URL, expected: UUID?) throws -> Page {
+        var config = Configuration()
+        config.readonly = true
+        return try DatabaseQueue(path: url.path, configuration: config).read { db in
+            guard let first = try Row.fetchOne(db, sql: "SELECT revision, payload FROM commits ORDER BY revision LIMIT 1")
+            else { throw PageError.invalidDocument }
+            let page = try readExisting(db, first: first).1
+            if let expected, expected != page.id { throw PageError.invalidDocument }
+            return page
+        }
+    }
+
+    private static func readExisting(_ db: Database, first: Row) throws -> (Document, Page, Int?, Bool) {
+        guard first["revision"] as Int == 0 else { throw PageError.invalidDocument }
+        let last = try Int.fetchOne(db, sql: "SELECT max(revision) FROM commits") ?? 0
+        guard last < Int.max, try Int.fetchOne(db, sql: "SELECT count(*) FROM commits") == last + 1 else {
+            throw PageError.invalidDocument
+        }
+        if let checkpoint = try? Recovery.read(db),
+           let restored = try? Self.restore(checkpoint, in: db) {
+            return (checkpoint.document, restored, checkpoint.revision, false)
+        }
+        let doc = try Document(first["payload"] as Data)
+        let revision = try History.replay(db, into: doc)
+        let repair = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM recovery)") ?? false
+        return (doc, try Self.decode(doc, revision: revision), nil, repair)
+    }
 
     private static func restore(_ checkpoint: Recovery, in db: Database) throws -> Page {
         let doc = checkpoint.document
@@ -177,7 +195,7 @@ public actor PageStore {
         guard let value = try doc.get(obj: .ROOT, key: key) else { return nil }
         guard case let .Scalar(.Bytes(data)) = value,
               let note = try? JSONDecoder().decode(Annotation.self, from: data),
-              key == "ai:" + note.id.uuidString, note.pageID == pageID, note.isValid
+              key == note.storageKey, note.pageID == pageID, note.isValid
         else { throw PageError.invalidDocument }
         return note
     }
@@ -230,7 +248,7 @@ public actor PageStore {
             metadata[String(key.dropFirst(8))] = value
         }
         if !metadata.isEmpty { result.library = try Library(fields: metadata) }
-        for key in doc.keys(obj: .ROOT) where key.hasPrefix("ai:") {
+        for key in doc.keys(obj: .ROOT) where Annotation.isNoteKey(key) {
             guard let note = try note(key, in: doc, pageID: id) else { throw PageError.invalidDocument }
             result.annotations[note.id] = note
         }
@@ -300,7 +318,7 @@ public actor PageStore {
         let (id, value) = try edit.resolve(in: page, undo: undo)
         let heads = document.heads()
         let op = UUID().uuidString
-        let key = "ai:" + id.uuidString
+        guard let key = (value ?? page.annotations[id])?.storageKey else { throw PageError.staleEdit }
         do {
             if let value {
                 try document.put(obj: .ROOT, key: key, value: .Bytes(try JSONEncoder().encode(value)))

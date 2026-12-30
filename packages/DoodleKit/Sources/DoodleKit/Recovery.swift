@@ -59,7 +59,7 @@ struct Recovery {
     static func preview(_ drawing: PKDrawing) -> Data? {
         guard !drawing.strokes.isEmpty else { return nil }
         let area = CGRect(x: 0, y: 0, width: Page.size.width, height: Page.size.height - Page.textHeight)
-        let image = drawing.image(from: area, scale: 1)
+        let image = drawing.paperImage(from: area, scale: 1)
         #if os(macOS)
         let pixels = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
         #else

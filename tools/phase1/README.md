@@ -83,3 +83,28 @@ The signed Debug app supports a separate `DOODLE_CHECK_UPGRADE` launch variable 
 For a signed Mac development build run `DOODLE_CHECK_UPGRADE=$(uuidgen) .build/MacRun/Build/Products/Debug/DoodleMac.app/Contents/MacOS/DoodleMac` while the interactive app is closed. On a paired iPad launch the Debug build with `DEVICECTL_CHILD_DOODLE_CHECK_UPGRADE="$run"` and collect the UUID-named report using the copy step above. Check for every expected page and the final `done` line, inspect the revision and cursor, and verify pending work before opening the regular app. A negative checkpoint value means the journal was replayed. An empty journal needs no checkpoint. Zero packed blocks are expected when compression would not save space.
 
 For the [rollout procedure and rollback limits](../../docs/M5.md#device-migration-checks), distinguish the saved legacy copy from the current page. Keep the current page intact when testing restoration. The rehearsal tests each independently in memory.
+
+## Scanned workbook
+
+Use the dedicated Debug builds with `PHASE0_BENCH` from the [measurement guide](../phase0/README.md). Generate a synthetic input with Python, Pillow, ReportLab and Poppler. Use a new temporary directory. Only the benchmark builds read the run flags.
+
+```sh
+work="$(mktemp -d)"
+python3 -B tools/phase1/scan_fixture.py "$work/Scans.pdf"
+P0_RUN="$(uuidgen)" P1_SCAN=1 "$PRODUCTS/Debug/DoodleMac.app/Contents/MacOS/DoodleMac" \
+  < "$work/Scans.pdf" > "$work/mac.txt"
+```
+
+For an unlocked, paired iPad with the dedicated build installed, use a fresh run ID. Wait for a local save and pause writing before installation. The fixture goes to Caches. Results go to Documents.
+
+```sh
+run="$(uuidgen)"
+xcrun devicectl device copy to --device "$P0_DEVICE" --domain-type appDataContainer \
+  --domain-identifier com.doodlenotes.m1.pad --source "$work/Scans.pdf" --destination "Library/Caches/$run.pdf"
+DEVICECTL_CHILD_P0_RUN="$run" DEVICECTL_CHILD_P1_SCAN=1 xcrun devicectl device process launch \
+  --device "$P0_DEVICE" --terminate-existing com.doodlenotes.m1.pad
+```
+
+After **Benchmark complete**, copy the report and restore the ordinary build as described above. On the simulator, copy the input into the same relative path under the data container from `xcrun simctl get_app_container`, use `SIMCTL_CHILD_P0_RUN` and `SIMCTL_CHILD_P1_SCAN` with `xcrun simctl launch`, and read the report under Documents.
+
+Check for a final `done` record. Each `scan` row ends in current footprint, peak footprint and peak resident size in bytes. Before those values, `import` records input bytes and elapsed milliseconds, `page` records page number and base-ready milliseconds, `zoom` records page number, tile count and PNG bytes, and `export` records output bytes. See [M7](../../docs/M7.md#scanned-workbook-memory) for the measurements and limitations.

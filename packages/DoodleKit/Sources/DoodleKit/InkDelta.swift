@@ -126,9 +126,9 @@ struct ResolvedInk {
                 guard tail.isEmpty, seq.index <= length, seq.length <= length - Int(seq.index) else { return nil }
                 removed.append(Int(seq.index)..<Int(seq.index + seq.length))
                 length -= Int(seq.length)
-            case let .Put(obj, .Key(key), _) where obj == .ROOT && key.hasPrefix("ai:"):
+            case let .Put(obj, .Key(key), _) where obj == .ROOT && Annotation.isNoteKey(key):
                 notes.insert(key)
-            case let .DeleteMap(obj, key) where obj == .ROOT && key.hasPrefix("ai:"):
+            case let .DeleteMap(obj, key) where obj == .ROOT && Annotation.isNoteKey(key):
                 notes.insert(key)
             default: return nil
             }

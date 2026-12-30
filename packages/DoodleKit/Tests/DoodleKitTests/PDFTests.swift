@@ -126,3 +126,61 @@ func checkPDFTransfer(_ pairing: Pairing) async throws {
     #expect(try await source.transfer(in: right, pairing: pairing, upload: false))
     #expect(try Data(contentsOf: destination) == data)
 }
+
+@Test func highResolutionTilesUseTopLeftPageCoordinates() throws {
+    let folder = directory()
+    let source = try PDFSource.store(fixture(1), in: folder)
+    let paper = PDFBackground(source: source, number: 1)
+    // 540 x 720 fits at 896 / 720 with 48 points of horizontal padding.
+    // The synthetic mark starts at x=49 and y=485 in writing coordinates.
+    let tile = try paper.render(in: folder, scale: 6, region: CGRect(x: 0, y: 448, width: 192, height: 224))
+    #expect(tile.width == 1152 && tile.height == 1344)
+    let gray = try #require(CGContext(data: nil, width: 192, height: 224, bitsPerComponent: 8, bytesPerRow: 192,
+                                     space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+    gray.draw(tile, in: CGRect(x: 0, y: 0, width: 192, height: 224))
+    let pixels = try #require(gray.data?.assumingMemoryBound(to: UInt8.self))
+    #expect(pixels[60 * 192 + 100] < 90)
+    #expect(pixels[60 * 192 + 30] > 220)
+    #expect(pixels[140 * 192 + 100] > 220)
+    #expect(throws: PDFSource.Problem.self) { try paper.render(in: folder, scale: 6) }
+    #expect(throws: PDFSource.Problem.self) {
+        try paper.render(in: folder, scale: 4, region: CGRect(x: -20, y: 0, width: 120, height: 100))
+    }
+}
+
+@Test func printedRegionsSurviveSyncUndoAndJournalRecovery() async throws {
+    let folder = directory()
+    let source = try PDFSource.store(fixture(2), in: folder)
+    let paper = PDFBackground(source: source, number: 1)
+    let rect = CGRect(x: 60, y: 460, width: 300, height: 92)
+    let region = try #require(PDFRegion(background: paper, rect: rect))
+    #expect(!region.matches(PDFBackground(source: source, number: 2)))
+    #expect(PDFRegion(background: paper, rect: rect.offsetBy(dx: -100, dy: 0)) == nil)
+    #expect(PDFRegion(background: paper, rect: .zero) == nil)
+    let id = UUID()
+    let a = try PageStore(url: folder.appending(path: "a.sqlite"), room: id)
+    let url = folder.appending(path: "b.sqlite")
+    let b = try PageStore(url: url, room: id)
+    let note = Annotation(pageID: id, region: region, kind: .formula, content: "m=2", model: "fixture")
+    let edit = AnnotationEdit.insertPDF(note, reviewed: region)
+    let wrong = try #require(PDFRegion(background: paper, rect: rect.offsetBy(dx: 1, dy: 0)))
+    await #expect(throws: PageError.staleEdit) { try await a.apply(.insertPDF(note, reviewed: wrong)) }
+    let first = try await a.apply(edit)
+    #expect(note.anchor(in: first) == rect && note.sourceIDs.isEmpty)
+    _ = try await a.apply(edit, undo: true)
+    #expect(await a.load().annotations.isEmpty)
+    _ = try await a.apply(edit)
+    for (index, packet) in try await a.pending().enumerated() {
+        try await b.receive(packet, sequence: index + 1)
+    }
+    #expect(await b.load().annotations[note.id] == note)
+    try await b.checkpoint(force: true)
+    let reopened = try PageStore(url: url, room: id)
+    let restored = await reopened.load()
+    #expect(restored.annotations[note.id]?.anchor(in: restored) == rect)
+    let changed = try await reopened.apply(.revise(note, latex: "m=4/2"))
+    #expect(changed.annotations[note.id]?.pdfRegion == region)
+    let removal = AnnotationEdit.remove(note.editingFormula("m=4/2"))
+    #expect(try await reopened.apply(removal).annotations.isEmpty)
+    #expect(try await reopened.apply(removal, undo: true).annotations[note.id]?.pdfRegion == region)
+}

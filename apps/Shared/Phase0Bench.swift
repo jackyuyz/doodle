@@ -153,7 +153,9 @@ private func stroke(_ n: Int) -> PKStroke {
             probe.start()
             defer { probe.stop(); network?.cancel() }
             try await Task.sleep(for: .seconds(1))
-            if env["P1_RECOVERY"] == "1" {
+            if env["P1_SCAN"] == "1" {
+                try await scan(run)
+            } else if env["P1_RECOVERY"] == "1" {
                 try await recovery()
             } else if env["P1_COUNT"] != nil {
                 try await baseline(env)
@@ -402,6 +404,17 @@ struct BenchmarkView: View {
     var body: some View {
         VStack {
             Text(trial.status).font(.headline).padding(8)
+            #if os(iOS)
+            if ProcessInfo.processInfo.environment["P1_SCAN"] == "1" {
+                if trial.editor.ready, trial.editor.background != nil {
+                    PadViewport(editor: trial.editor).id(trial.editor.page.id).allowsHitTesting(false)
+                }
+            } else {
+                Sheet(editor: trial.editor).allowsHitTesting(false)
+                    .scaleEffect(0.70, anchor: .top)
+                    .frame(height: Page.size.height * 0.70, alignment: .top)
+            }
+            #else
             Sheet(editor: trial.editor)
                 #if os(macOS)
                 .overlay(alignment: .bottom) {
@@ -413,8 +426,94 @@ struct BenchmarkView: View {
                 .allowsHitTesting(false)
                 .scaleEffect(0.70, anchor: .top)
                 .frame(height: Page.size.height * 0.70, alignment: .top)
+            #endif
             Spacer(minLength: 0)
         }.task { await trial.run() }
+    }
+}
+
+/// Only compiled into the separate measurement build. Count finished renders
+/// for the current source page, so a page turn cannot satisfy the next sample.
+@MainActor enum ScanProbe {
+    static var base: PDFBackground?
+    static var tiles = Set<PDFDetail>()
+    static var displayScale: CGFloat = 0
+
+    static func memory() throws -> String {
+        var stats = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: stats) / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &stats) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { throw BenchError.invalidRun }
+        return "\(stats.phys_footprint) \(stats.ledger_phys_footprint_peak) \(stats.resident_size_peak)"
+    }
+}
+
+private extension Trial {
+    func scan(_ run: String) async throws {
+        #if os(macOS)
+        // Stream the synthetic fixture into the isolated sandbox before taking
+        // the baseline. Never read from the user's notebook or file picker.
+        let file = folder.appending(path: run + ".pdf")
+        try Data().write(to: file, options: .withoutOverwriting)
+        let output = try FileHandle(forWritingTo: file)
+        while let chunk = try FileHandle.standardInput.read(upToCount: 512 * 1024), !chunk.isEmpty {
+            try output.write(contentsOf: chunk)
+        }
+        try output.close()
+        #else
+        let file = URL.cachesDirectory.appending(path: run + ".pdf")
+        #endif
+        let location = LibraryLocation(root: folder, pairing: nil)
+        await editor.openLibrary(location)
+        record("scan baseline \(try ScanProbe.memory())")
+        status = "Importing scanned pages…"
+        let start = elapsed()
+        _ = try await editor.importPDF(file)
+        // Import adds a book without navigating away from the initial blank page.
+        guard let book = editor.library.items.values.first(where: { $0.background != nil })?.book
+        else { throw BenchError.invalidRun }
+        let ordered = editor.library.pages(in: book)
+        guard ordered.count == 100, let source = ordered.first?.background?.source else { throw BenchError.invalidRun }
+        record("scan import \(source.byteCount) \(elapsed()-start) \(try ScanProbe.memory())")
+        for (i, item) in ordered.enumerated() {
+            status = "Scanned page \(i+1) of \(ordered.count)"
+            ScanProbe.base = nil
+            ScanProbe.tiles = []
+            let t = elapsed()
+            await editor.navigate(to: item.id)
+            try await wait { ScanProbe.base == item.background }
+            let base = elapsed() - t
+            if i % 10 == 0 || i == 99 {
+                editor.zoom = 3
+                #if os(macOS)
+                editor.visiblePaperRect = CGRect(x: 26, y: 26, width: 834, height: 1100)
+                #endif
+                try await wait {
+                    let target = PDFDetail.visible(in: self.editor.pdfViewport, scale: 3 * ScanProbe.displayScale)
+                    return !target.isEmpty && ScanProbe.tiles.isSuperset(of: target)
+                }
+                guard let paper = item.background, let region = PDFRegion(background: paper,
+                    rect: CGRect(x: 120, y: 155, width: 490, height: 260)) else { throw BenchError.invalidRun }
+                let current = editor.page
+                let bytes = try await Task.detached {
+                    try InkSnapshot(page: current, background: paper, folder: location.assets, region: region).png.count
+                }.value
+                record("scan zoom \(i+1) \(ScanProbe.tiles.count) \(bytes) \(try ScanProbe.memory())")
+            }
+            record("scan page \(i+1) \(base) \(try ScanProbe.memory())")
+        }
+        editor.zoom = 1
+        try await Task.sleep(for: .seconds(2))
+        record("scan cooled \(try ScanProbe.memory())")
+        status = "Exporting scanned pages…"
+        let bytes = try await PDFSelection(editor: editor, whole: true).pdf()
+        guard let provider = CGDataProvider(data: bytes as CFData), CGPDFDocument(provider)?.numberOfPages == 100
+        else { throw BenchError.invalidRun }
+        record("scan export \(bytes.count) \(try ScanProbe.memory())")
     }
 }
 

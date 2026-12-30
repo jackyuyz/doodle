@@ -450,15 +450,17 @@ extension EditorTests {
 }
 
 extension EditorTests {
-    func testPDFWorkbook() {
+    private func openWorkbook(answer: String? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 540, height: 720))
         let bytes = pdf.pdfData { context in
-            for number in 1...2 {
+            for number in 1...100 {
                 context.beginPage()
                 let text = "Practice \(number)" as NSString
                 text.draw(at: CGPoint(x: 44, y: 44), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 30)])
+                ("Find the slope of the line through (1, 2) and (3, 6)." as NSString)
+                    .draw(at: CGPoint(x: 150, y: 282), withAttributes: [.font: UIFont.systemFont(ofSize: 10)])
                 UIColor.systemTeal.setFill()
                 context.cgContext.fill(CGRect(x: 44, y: 100, width: 450, height: 4))
                 for row in 1...8 {
@@ -468,6 +470,7 @@ extension EditorTests {
         }
         app.launchEnvironment["DOODLE_TEST_PAGE"] = UUID().uuidString
         app.launchEnvironment["DOODLE_TEST_PDF"] = bytes.base64EncodedString()
+        app.launchEnvironment["DOODLE_TEST_ANSWER"] = answer
         app.launch()
         let library = app.buttons["library"]
         XCTAssertTrue(library.waitForExistence(timeout: 10))
@@ -479,7 +482,139 @@ extension EditorTests {
         XCTAssertTrue(next.waitForExistence(timeout: 8))
         let image = app.descendants(matching: .any)["pdfBackground"].firstMatch
         XCTAssertTrue(image.waitForExistence(timeout: 6))
-        XCTAssertEqual(image.label, "PDF page 1 of 2")
+        XCTAssertEqual(image.label, "PDF page 1 of 100")
+        return app
+    }
+
+    func testPDFRegion() {
+        let app = openWorkbook(answer: #"**Slope**. Use \[m=\frac{6-2}{3-1}=2\]."#)
+        for _ in 0..<4 { app.buttons["Zoom In"].tap() }
+        XCTAssertTrue(app.buttons["207%"].waitForExistence(timeout: 4))
+        let tool = app.buttons["rectangle.dashed"]
+        tool.tap()
+        let ask = app.buttons["askAI"]
+        XCTAssertFalse(ask.exists)
+        func selectQuestion() {
+            let first = app.coordinate(withNormalizedOffset: CGVector(dx: 0.065, dy: 0.43))
+            let last = app.coordinate(withNormalizedOffset: CGVector(dx: 0.945, dy: 0.52))
+            last.press(forDuration: 0.1, thenDragTo: first, withVelocity: .slow, thenHoldForDuration: 0)
+            XCTAssertTrue(ask.waitForExistence(timeout: 4))
+        }
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        selectQuestion()
+        capture("Printed question at 207 percent")
+        ask.tap()
+        XCTAssertTrue(app.buttons["insertFormula"].waitForExistence(timeout: 10))
+        app.buttons["showOriginal"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["Original PDF region"].waitForExistence(timeout: 4))
+        capture("Printed question with solution")
+        app.buttons["Edit Question"].tap()
+        XCTAssertTrue(app.staticTexts["Selected PDF region"].waitForExistence(timeout: 4))
+        capture("Outgoing PDF region")
+        app.buttons["askDone"].tap()
+        XCTAssertTrue(ask.waitForExistence(timeout: 4))
+        ask.tap()
+        XCTAssertTrue(app.buttons["insertFormula"].waitForExistence(timeout: 10))
+        app.buttons["insertFormula"].tap()
+        let addNote = app.buttons["confirmInsertion"]
+        XCTAssertTrue(addNote.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+        capture("Region formula placement")
+        addNote.tap()
+        XCTAssertTrue(addNote.waitForNonExistence(timeout: 5))
+        app.buttons["207%"].tap()
+        let note = app.buttons["formulaNote"]
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["inkCount"].label, "0 strokes")
+        app.buttons["undoInk"].tap()
+        XCTAssertTrue(note.waitForNonExistence(timeout: 5))
+        app.buttons["redoInk"].tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.tap()
+        XCTAssertTrue(app.textViews["latexSource"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.textViews["latexSource"].value as? String, #"m=\frac{6-2}{3-1}=2"#)
+    }
+
+    func testPDFInkHandoff() throws {
+        let app = openWorkbook()
+        let zoom = app.buttons["Zoom In"]
+        for _ in 0..<7 { zoom.tap() }
+        let reset = app.buttons["300%"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 4))
+        func drag(_ x: Double, _ y: Double, _ x1: Double, _ y1: Double) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: x1, dy: y1))
+            start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+        }
+        drag(0.23, 0.60, 0.72, 0.67)
+        let count = app.staticTexts["inkCount"]
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "1 stroke", timeout: 5))
+        reset.tap()
+        XCTAssertTrue(app.buttons["100%"].waitForExistence(timeout: 3))
+
+        // The band below the exercise contains only light rules and the
+        // black test stroke. Check the actual screen, not just the page model.
+        func darkPixels(_ label: String, preview: Bool = false) throws -> Int {
+            let shot = app.screenshot()
+            let attachment = XCTAttachment(screenshot: shot)
+            attachment.name = label
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            let full = try XCTUnwrap(shot.image.cgImage)
+            let image: CGImage
+            if preview {
+                let bounds = app.descendants(matching: .any)["inkPreview"].firstMatch.frame
+                let scale = CGFloat(full.width) / app.frame.width
+                image = try XCTUnwrap(full.cropping(to: bounds.applying(.init(scaleX: scale, y: scale))))
+            } else { image = full }
+            let w = image.width, h = image.height
+            let gray = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+            gray.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            let bytes = try XCTUnwrap(gray.data?.assumingMemoryBound(to: UInt8.self))
+            var total = 0
+            let band = preview ? 0..<(w * h) : (w * (h * 51 / 100))..<(w * (h * 65 / 100))
+            for i in band where bytes[i] < 85 {
+                total += 1
+            }
+            return total
+        }
+        let original = try darkPixels("Pencil before PDF mode")
+        XCTAssertGreaterThan(original, 60)
+        app.buttons["rectangle.dashed"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["pdfPicker"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertGreaterThan(try darkPixels("Pencil in PDF mode"), original / 2)
+        drag(0.23, 0.44, 0.77, 0.63)
+        let ask = app.buttons["askAI"]
+        XCTAssertTrue(ask.wait(for: \.isEnabled, toEqual: true, timeout: 4))
+        XCTAssertGreaterThan(try darkPixels("Pencil inside PDF box"), original / 2)
+        ask.tap()
+        XCTAssertTrue(app.staticTexts["Selected PDF region"].waitForExistence(timeout: 6))
+        let include = app.switches["includeInk"].firstMatch
+        XCTAssertTrue(include.waitForExistence(timeout: 5))
+        XCTAssertEqual(include.value as? String, "1")
+        let mixed = try darkPixels("PDF preview with handwriting", preview: true)
+        include.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertEqual(include.value as? String, "0")
+        let plain = try darkPixels("PDF preview without overlay", preview: true)
+        XCTAssertGreaterThan(mixed, plain + 50, "Black ink must remain visible against the PDF in either system appearance.")
+        app.buttons["askDone"].tap()
+        app.buttons["pencil.tip"].tap()
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "1 stroke", timeout: 5))
+        XCTAssertGreaterThan(try darkPixels("Pencil after PDF mode"), original / 2)
+    }
+
+    func testPDFWorkbook() {
+        let app = openWorkbook()
+        let next = app.buttons["nextPage"]
+        let image = app.descendants(matching: .any)["pdfBackground"].firstMatch
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.33, dy: 0.56))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.59))
         start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
@@ -490,14 +625,57 @@ extension EditorTests {
         shot.lifetime = .keepAlways
         add(shot)
         next.tap()
-        XCTAssertTrue(image.wait(for: \.label, toEqual: "PDF page 2 of 2", timeout: 6))
+        XCTAssertTrue(image.wait(for: \.label, toEqual: "PDF page 2 of 100", timeout: 6))
         XCTAssertEqual(count.label, "0 strokes")
         app.terminate()
         app.launch()
         XCTAssertTrue(image.waitForExistence(timeout: 10))
-        XCTAssertEqual(image.label, "PDF page 2 of 2")
+        XCTAssertEqual(image.label, "PDF page 2 of 100")
         app.buttons["previousPage"].tap()
-        XCTAssertTrue(image.wait(for: \.label, toEqual: "PDF page 1 of 2", timeout: 6))
+        XCTAssertTrue(image.wait(for: \.label, toEqual: "PDF page 1 of 100", timeout: 6))
         XCTAssertTrue(count.wait(for: \.label, toEqual: "1 stroke", timeout: 5))
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        for _ in 0..<4 { app.buttons["Zoom In"].tap() }
+        XCTAssertTrue(app.buttons["207%"].waitForExistence(timeout: 4))
+        capture("Zoomed worksheet")
+        app.buttons["pagePosition"].tap()
+        let field = app.textFields["jumpNumber"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        capture("Page thumbnails")
+        field.tap()
+        field.typeText("0")
+        XCTAssertFalse(app.buttons["jumpGo"].isEnabled)
+        field.typeText(XCUIKeyboardKey.delete.rawValue + "100")
+        XCTAssertTrue(app.buttons["jumpGo"].wait(for: \.isHittable, toEqual: true, timeout: 4))
+        app.buttons["jumpGo"].tap()
+        XCTAssertTrue(image.wait(for: \.label, toEqual: "PDF page 100 of 100", timeout: 6))
+        app.buttons["pagePosition"].tap()
+        let previous = app.buttons["thumbnail99"]
+        XCTAssertTrue(previous.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        capture("Last thumbnails")
+        previous.tap()
+        XCTAssertTrue(image.wait(for: \.label, toEqual: "PDF page 99 of 100", timeout: 6))
+        app.buttons["pagePosition"].tap()
+        field.tap()
+        field.typeText("1\n")
+        XCTAssertTrue(image.wait(for: \.label, toEqual: "PDF page 1 of 100", timeout: 6))
+        XCTAssertTrue(count.wait(for: \.label, toEqual: "1 stroke", timeout: 5))
+        app.buttons["options"].tap()
+        app.buttons["Export PDF…"].tap()
+        XCTAssertTrue(app.buttons["savePDF"].waitForExistence(timeout: 6))
+        app.buttons["savePDF"].tap()
+        XCTAssertTrue(app.buttons["Save"].firstMatch.waitForExistence(timeout: 10))
+        capture("PDF destination")
+        if ProcessInfo.processInfo.environment["DOODLE_SAVE_SIMULATOR_PDF"] == "1" {
+            app.staticTexts["On My iPad"].firstMatch.tap()
+            app.buttons["Save"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["savePDF"].waitForNonExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["options"].waitForExistence(timeout: 5))
+        }
     }
 }

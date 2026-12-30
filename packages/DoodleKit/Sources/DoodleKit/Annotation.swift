@@ -1,12 +1,38 @@
 import Foundation
 import PencilKit
 
+/// Immutable identity and coordinates of the printed question. No image or ink
+/// is stored in the annotation. The page journal itself supplies the page ID.
+public struct PDFRegion: Codable, Equatable, Sendable {
+    public let digest: String
+    public let number: Int
+    public let rect: CGRect
+
+    public init?(background: PDFBackground, rect: CGRect) {
+        self.digest = background.source.digest
+        self.number = background.number
+        self.rect = rect
+        guard isValid, number <= background.source.pageCount else { return nil }
+    }
+
+    var isValid: Bool {
+        digest.utf8.count == 64 && digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            && (1...2000).contains(number) && rect.size.width >= 8 && rect.size.height >= 8
+            && PDFBackground.surface.contains(rect) && rect.integral == rect
+    }
+
+    public func matches(_ background: PDFBackground?) -> Bool {
+        digest == background?.source.digest && number == background?.number
+    }
+}
+
 /// Source coordinates are relative to the ink surface, independent of viewport zoom.
 public struct Annotation: Codable, Equatable, Identifiable, Sendable {
     public enum Kind: String, Codable, Sendable { case explanation, formula }
     public let id: UUID
     public let pageID: UUID
     public let sourceIDs: [UUID]
+    public let pdfRegion: PDFRegion?
     public let originalBounds: CGRect
     public let kind: Kind
     public let model: String
@@ -17,11 +43,28 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
         self.id = id
         self.pageID = pageID
         self.sourceIDs = source.strokes.map(\.id)
+        self.pdfRegion = nil
         self.originalBounds = source.bounds
         self.kind = kind
         self.content = content
         self.model = model
     }
+
+    public init(id: UUID = UUID(), pageID: UUID, region: PDFRegion, kind: Kind, content: String, model: String) {
+        self.id = id
+        self.pageID = pageID
+        self.sourceIDs = []
+        self.pdfRegion = region
+        self.originalBounds = region.rect
+        self.kind = kind
+        self.content = content
+        self.model = model
+    }
+
+    // Separate root keys let earlier clients skip PDF notes without rejecting
+    // the page for an empty stroke list.
+    var storageKey: String { (pdfRegion == nil ? "ai:" : "pd:") + id.uuidString }
+    static func isNoteKey(_ key: String) -> Bool { key.hasPrefix("ai:") || key.hasPrefix("pd:") }
 
     public func editingFormula(_ latex: String) -> Self {
         var copy = self
@@ -31,7 +74,9 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var isValid: Bool {
-        !sourceIDs.isEmpty && sourceIDs.count <= 4096 && Set(sourceIDs).count == sourceIDs.count
+        let validSource = pdfRegion.map { $0.isValid && $0.rect == originalBounds && sourceIDs.isEmpty }
+            ?? !sourceIDs.isEmpty
+        return validSource && sourceIDs.count <= 4096 && Set(sourceIDs).count == sourceIDs.count
             && !originalBounds.isEmpty && originalBounds.width.isFinite && originalBounds.height.isFinite
             && originalBounds.minX.isFinite && originalBounds.minY.isFinite
             && !model.isEmpty && model.utf8.count <= 96
@@ -41,12 +86,24 @@ public struct Annotation: Codable, Equatable, Identifiable, Sendable {
     }
 
     public func anchor(in page: Page) -> CGRect? {
+        if let pdfRegion { return page.id == pageID ? pdfRegion.rect : nil }
         let ink = page.selection(Set(sourceIDs))
         return page.id == pageID && ink.strokes.count == sourceIDs.count ? ink.bounds : nil
     }
 }
 
 extension Page {
+    public func ink(in region: PDFRegion) -> PKDrawing {
+        guard drawing.bounds.intersects(region.rect) else { return PKDrawing() }
+        return PKDrawing(strokes: drawing.strokes.filter { $0.renderBounds.intersects(region.rect) })
+    }
+
+    /// A printed rectangle stays fixed. Moving ink across its edge changes
+    /// the reviewed image even if the whole stroke moved together.
+    public func matches(_ reviewed: PKDrawing, in region: PDFRegion) -> Bool {
+        ink(in: region).strokes.elementsEqual(reviewed.strokes) { $0.id == $1.id && $0.matches($1) }
+    }
+
     /// Only translating the entire selection preserves the reviewed content.
     public func accepts(_ source: PKDrawing) -> Bool {
         let old = source.strokes
@@ -70,6 +127,7 @@ extension Page {
 /// The reviewed drawing stays local and is never serialized into an annotation.
 public enum AnnotationEdit: Sendable {
     case insert(Annotation, reviewed: PKDrawing)
+    case insertPDF(Annotation, reviewed: PDFRegion, ink: PKDrawing? = nil)
     case revise(Annotation, latex: String)
     case remove(Annotation)
 
@@ -81,6 +139,11 @@ public enum AnnotationEdit: Sendable {
         case let .insert(item, reviewed):
             guard undo || (item.sourceIDs == reviewed.strokes.map(\.id) && page.accepts(reviewed))
             else { throw PageError.staleEdit }
+            note = item
+            before = nil
+            after = item
+        case let .insertPDF(item, reviewed, ink):
+            guard item.pdfRegion == reviewed, undo || (ink.map { page.matches($0, in: reviewed) } ?? true) else { throw PageError.staleEdit }
             note = item
             before = nil
             after = item

@@ -33,12 +33,13 @@ struct DoodleApp: App {
 }
 
 enum Tool: String, CaseIterable {
-    case pen = "Pen", lasso = "Lasso", erase = "Stroke Eraser"
+    case pen = "Pen", lasso = "Lasso", erase = "Stroke Eraser", pdf = "Select PDF"
     var icon: String {
         switch self {
         case .pen: "pencil.tip"
         case .lasso: "lasso"
         case .erase: "eraser"
+        case .pdf: "rectangle.dashed"
         }
     }
 }
@@ -75,6 +76,7 @@ final class Editor {
     private(set) var failure: String?
     var tool = Tool.pen {
         didSet {
+            pdfRegion = nil
             if tool != .lasso {
                 cachedGrid = InkGrid()
                 gridVersion = nil
@@ -82,7 +84,18 @@ final class Editor {
         }
     }
     var selected = Set<UUID>()
+    var pdfRegion: PDFRegion?
     var zoom = 1.0
+    #if os(macOS)
+    var visiblePaperRect = CGRect.zero
+    var pdfViewport: CGRect {
+        CGRect(x: (visiblePaperRect.minX - 26) / zoom,
+               y: (visiblePaperRect.minY - 26) / zoom - Page.textHeight,
+               width: visiblePaperRect.width / zoom, height: visiblePaperRect.height / zoom)
+    }
+    #else
+    var pdfViewport = CGRect.zero
+    #endif
     var showIDs = false
     @ObservationIgnored private var cachedGrid = InkGrid()
     @ObservationIgnored private var gridVersion: UUID?
@@ -149,7 +162,7 @@ final class Editor {
     private(set) var currentID = Library.firstPage
     private(set) var switching = false
     private(set) var changingLibrary = false
-    private var location = LibraryLocation(root: Invitation.directory, pairing: nil)
+    private(set) var location = LibraryLocation(root: Invitation.directory, pairing: nil)
     private(set) var offline = OfflineIndex()
     var pdfFolder: URL { location.assets }
     var background: PDFBackground? { library.items[currentID]?.background }
@@ -314,6 +327,9 @@ final class Editor {
             future.removeAll()
             tool = .pen
             zoom = 1
+            #if os(iOS)
+            pdfViewport = .zero
+            #endif
             strokeActive = false
             shared = next.pairing != nil
             if let pair = next.pairing { pairing = pair }
@@ -476,6 +492,10 @@ final class Editor {
     }
 
     func apply(_ edit: AnnotationEdit) async throws {
+        if case let .insertPDF(note, region, _) = edit {
+            guard available, pageVisible, !switching, note.pageID == page.id, region.matches(background)
+            else { throw PageError.staleEdit }
+        }
         try await write(edit, undo: false)
         record(.annotation(edit))
     }
@@ -568,7 +588,10 @@ struct Notebook: View {
     @State private var editor = Editor()
     @State private var aiSettings = false
     @State private var showLibrary = false
+    @State private var showPages = false
+    @State private var showExport = false
     @State private var snapshot: InkSnapshot?
+    @State private var preparing = false
     @State private var exporting = false
     @State private var importing = false
     @State private var error: String?
@@ -606,6 +629,12 @@ struct Notebook: View {
                             .padding(26)
                             .frame(minWidth: 0, maxWidth: .infinity)
                     }
+                    .onScrollGeometryChange(for: CGRect.self) { geometry in
+                        geometry.visibleRect
+                    } action: { _, rect in
+                        guard editor.background != nil else { return }
+                        editor.visiblePaperRect = rect
+                    }
                     .defaultScrollAnchor(.top, for: .alignment)
                     .id(editor.page.id)
                     #endif
@@ -642,6 +671,8 @@ struct Notebook: View {
         }
         .sheet(item: $editor.openAnnotation) { note in AnnotationDetail(editor: editor, note: note) }
         .sheet(isPresented: $showLibrary) { LibraryBrowser(editor: editor) }
+        .sheet(isPresented: $showPages) { PageGallery(editor: editor) }
+        .sheet(isPresented: $showExport) { PDFExportPanel(editor: editor) }
         .sheet(isPresented: $aiSettings) { AISettings() }
         .sheet(item: $snapshot) { AskAI(snapshot: $0, editor: editor) }
         .sheet(isPresented: $editor.showSync) { SyncPanel(editor: editor) }
@@ -661,9 +692,31 @@ struct Notebook: View {
                 editor.changeInk(editor.page.drawing.appending(drawing))
             } catch let e { error = e.localizedDescription }
         }
-        .alert("Couldn’t Process Ink", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+        .alert("Couldn’t Process Selection", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
+    }
+
+    private func ask() {
+        guard let region = editor.pdfRegion, let pdf = editor.background else {
+            do { snapshot = try InkSnapshot(page: editor.page, selected: editor.selected) }
+            catch { self.error = error.localizedDescription }
+            return
+        }
+        let page = editor.page
+        let folder = editor.pdfFolder
+        preparing = true
+        Task {
+            defer { preparing = false }
+            do {
+                let image = try await Task.detached(priority: .userInitiated) {
+                    try InkSnapshot(page: page, background: pdf, folder: folder, region: region)
+                }.value
+                guard editor.pdfRegion == region, editor.pageVisible, editor.available,
+                      image.canAttach(to: editor.page, background: editor.background) else { return }
+                snapshot = image
+            } catch { self.error = "Couldn’t prepare the PDF selection. Try again." }
+        }
     }
 
     private var header: some View {
@@ -689,14 +742,15 @@ struct Notebook: View {
             .disabled(!editor.canNavigate)
             Spacer()
             #if os(iOS)
-            ForEach(Tool.allCases, id: \.self) { tool in
-                Button { editor.selected.removeAll(); editor.tool = tool } label: {
-                    Image(systemName: tool.icon)
+            ForEach(Tool.allCases.filter { $0 != .pdf || editor.background != nil }, id: \.self) { tool in
+                Button { editor.selected.removeAll(); editor.tool = tool == .pdf && editor.tool == .pdf ? .pen : tool } label: {
+                    Label(tool.rawValue, systemImage: tool.icon)
+                        .labelStyle(.iconOnly)
                         .font(.system(size: 19, weight: .medium))
                         .frame(width: 44, height: 40)
                         .background(editor.tool == tool ? accent : .clear, in: Capsule())
                         .foregroundStyle(editor.tool == tool ? .white : .primary)
-                }.accessibilityLabel(tool.rawValue).accessibilityIdentifier(tool.icon)
+                }.accessibilityLabel(tool.rawValue).accessibilityIdentifier(tool.icon).help(tool.rawValue)
             }
             #else
             Button("Lasso", systemImage: "lasso") {
@@ -705,6 +759,13 @@ struct Notebook: View {
             }
             .font(.title3).foregroundStyle(editor.tool == .lasso ? accent : Color.primary)
             .accessibilityIdentifier("lasso").help("Drag around ink or click a stroke")
+            if editor.background != nil {
+                Button("Select PDF", systemImage: "rectangle.dashed") {
+                    editor.selected.removeAll()
+                    editor.tool = editor.tool == .pdf ? .pen : .pdf
+                }.font(.title3).foregroundStyle(editor.tool == .pdf ? accent : Color.primary)
+                    .accessibilityIdentifier("rectangle.dashed").help("Select a PDF region for Ask AI")
+            }
             #endif
             Divider().frame(height: 22)
             Button("Undo", systemImage: "arrow.uturn.backward") { Task { await editor.replay(undo: true) } }
@@ -712,11 +773,13 @@ struct Notebook: View {
             Button("Redo", systemImage: "arrow.uturn.forward") { Task { await editor.replay(undo: false) } }
                 .disabled(!editor.canRedo).accessibilityIdentifier("redoInk")
             Spacer()
-            if !editor.selected.isEmpty {
-                Button {
-                    do { snapshot = try InkSnapshot(page: editor.page, selected: editor.selected) }
-                    catch { self.error = error.localizedDescription }
-                } label: {
+            if preparing {
+                ProgressView().controlSize(.small)
+            } else if editor.tool == .pdf && editor.pdfRegion == nil {
+                Text("Drag to select").font(.callout.weight(.medium)).foregroundStyle(accent)
+                    .accessibilityHint("Drag a box around the printed question to enable Ask AI.")
+            } else if !editor.selected.isEmpty || editor.pdfRegion != nil {
+                Button(action: ask) {
                     Label("Ask AI", systemImage: "sparkles").labelStyle(.titleAndIcon)
                         .font(.callout.weight(.semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 12).frame(height: 36).background(accent, in: Capsule())
@@ -734,6 +797,12 @@ struct Notebook: View {
                         }
                     }
                 }
+                Button("Browse Pages…", systemImage: "square.grid.2x2") { showPages = true }
+                    .keyboardShortcut("g", modifiers: [.command])
+                    .disabled(!editor.canNavigate)
+                Button("Export PDF…", systemImage: "doc.richtext") { showExport = true }
+                    .disabled(!editor.canNavigate || !editor.available)
+                Divider()
                 Button("Insert Sample Drawing", systemImage: "function") {
                     editor.changeInk(editor.page.drawing.appending(SampleInk.parabola()))
                 }
@@ -790,7 +859,14 @@ struct Notebook: View {
             if let index = editor.currentIndex, editor.pages.count > 1 {
                 Button("Previous Page", systemImage: "chevron.left") { go(-1) }
                     .disabled(index == 0 || !editor.canNavigate).accessibilityIdentifier("previousPage")
-                Text("\(index + 1) / \(editor.pages.count)").monospacedDigit()
+                Button { showPages = true } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.grid.2x2")
+                        Text("\(index + 1) / \(editor.pages.count)").monospacedDigit()
+                    }.padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(accent.opacity(0.09), in: Capsule()).foregroundStyle(accent)
+                }.disabled(!editor.canNavigate).accessibilityLabel("Browse Pages")
+                    .accessibilityValue("Page \(index + 1) of \(editor.pages.count)")
                     .accessibilityIdentifier("pagePosition")
                 Button("Next Page", systemImage: "chevron.right") { go(1) }
                     .disabled(index + 1 >= editor.pages.count || !editor.canNavigate).accessibilityIdentifier("nextPage")
@@ -835,7 +911,7 @@ struct Sheet: View {
             .padding(.horizontal, 34).padding(.vertical, 18).frame(height: Page.textHeight)
             ZStack(alignment: .topLeading) {
                 if let pdf = editor.background {
-                    PDFPaper(background: pdf, folder: editor.pdfFolder)
+                    PDFPaper(editor: editor, background: pdf)
                 } else {
                     Canvas { context, size in
                         var dots = Path()
@@ -851,14 +927,17 @@ struct Sheet: View {
                 if editor.tool == .lasso {
                     SelectionSurface(editor: editor)
                 } else {
-                    WritingSurface(editor: editor)
+                    WritingSurface(editor: editor).allowsHitTesting(editor.tool != .pdf)
                 }
                 #else
                 TiledInk(page: editor.page, selectionEditor: editor.tool == .lasso ? editor : nil,
                          preview: editor.initialInk) { _ in editor.finishPreview() }
                 if editor.tool == .lasso { MacLasso(editor: editor) }
                 #endif
-                AnnotationLayer(editor: editor)
+                AnnotationLayer(editor: editor).allowsHitTesting(editor.tool != .pdf)
+                if editor.tool == .pdf, let pdf = editor.background {
+                    PDFRegionPicker(editor: editor, background: pdf)
+                }
             }
             .overlay(alignment: .top) { Divider() }.clipped()
         }
@@ -906,41 +985,3 @@ private struct MigrationCheck: View {
     }
 }
 #endif
-
-/// Limit decoding to one background at a time, even during rapid page turns.
-private actor PDFRenderer {
-    static let shared = PDFRenderer()
-    func image(_ background: PDFBackground, folder: URL) throws -> CGImage {
-        try Task.checkCancellation()
-        return try background.render(in: folder)
-    }
-}
-
-private struct PDFPaper: View {
-    let background: PDFBackground
-    let folder: URL
-    @State private var image: CGImage?
-    @State private var error: String?
-
-    var body: some View {
-        ZStack {
-            if let image {
-                Image(decorative: image, scale: 2).resizable().scaledToFit()
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("PDF page \(background.number) of \(background.source.pageCount)")
-                    .accessibilityIdentifier("pdfBackground")
-            } else if let error {
-                Label(error, systemImage: "exclamationmark.triangle")
-            } else {
-                ProgressView("Opening PDF…")
-            }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            .allowsHitTesting(false)
-            .task(id: background) {
-                image = nil
-                error = nil
-                do { image = try await PDFRenderer.shared.image(background, folder: folder) }
-                catch { if !Task.isCancelled { self.error = error.localizedDescription } }
-            }
-    }
-}

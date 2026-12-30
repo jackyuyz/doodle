@@ -330,14 +330,14 @@ AI charts and equations should use structured function expressions, LaTeX or typ
 ### 4.2 Circle to Ask AI
 
 MVP interaction:
-1. Lasso handwriting on iPad or select a region with the pointer on Mac. Capture the source IDs or PDF region, content revisions and placement.
+1. Lasso handwriting or use **Select PDF** to draw a rectangle on an imported page on either device. Capture the source IDs or the immutable PDF digest, original page index and writing-area rectangle. A PDF selection includes the clipped Doodle ink inside that rectangle by default. Offer **Include handwriting** in the preview so the user can send the printed exercise alone. Exclude typed text and AI pins. Keep all pixels already embedded in the cropped original. Revalidate the reviewed ink before insertion when handwriting was included.
 2. Choose **Ask AI**, enter a question or use **Explain**, inspect the selected context and send explicitly.
 3. Show the answer in a temporary panel. Dismissal leaves the notebook unchanged. A response alone never creates a synchronized object.
 4. Offer **Attach explanation** or **Insert formula** when the response supports it. Preview placement beside the source, with a movable or collapsed annotation if space is limited. Keep formula source editable as LaTeX.
 5. On confirmation, validate the proposal against the current target. Recompute placement after a move. Block insertion after a content change or deletion and offer to ask again. Reject invalid output without applying a partial edit.
 6. Commit once, mark the inserted object as AI-authored, sync it and allow selective undo. Keep the original ink and unrelated edits intact.
 
-MVP uses an explicit lasso tool. Later, optional freehand closed-circle gestures can invoke the menu with a deliberate hold/gesture classifier or undo, avoiding accidental activation when writing O, 0, parentheses or drawing circles.
+The MVP uses separate tools for handwriting and PDF regions. Later, optional freehand closed-circle gestures can invoke the menu with a deliberate hold/gesture classifier or undo, avoiding accidental activation when writing O, 0, parentheses or drawing circles.
 
 ### 4.3 Proactive AI modes
 
@@ -630,7 +630,9 @@ Deliver the release scope and workflow in Section 2.0. Expand the proven single 
 
 [M6](docs/M6.md) covers notebook and page creation, naming, reopening, ordering, navigation and recoverable deletion. Keep each library’s catalog separate from individual page documents. Preserve the original page, keep the last page choice local to each device and deliver pending edits after a page switch. The shared catalog and open page sync live. Fetch other pages on demand and make previously downloaded content available offline. PDF backgrounds and export remain separate Phase 1 work.
 
-[M7](docs/M7.md) starts with per-device notebook downloads (P1-6) and multi-page PDF import (P1-7). Preserve one immutable source per file digest in each library. Map a stable page ID to its original PDF page number independently of display order. Keep ink and typed edits in page journals. Support a reference arriving before its asset, verify downloads before displaying them and distinguish uncached pages from blank paper. Use a 100-page fixture for regression checks. High-zoom rendering, thumbnail navigation, PDF-region AI selection and annotated export require separate acceptance.
+[M7](docs/M7.md) starts with per-device notebook downloads (P1-6) and multi-page PDF import (P1-7). Preserve one immutable source per file digest in each library. Map a stable page ID to its original PDF page number independently of display order. Keep ink and typed edits in page journals. Support a reference arriving before its asset, verify downloads before displaying them and distinguish uncached pages from blank paper.
+
+Render visible PDF regions at the current zoom and display scale. Let users preview pages and jump by notebook position. Export the current page or the visible notebook in its current order, including ink, typed text and saved AI notes. Make missing content explicit before saving. Keep the source intact and render saved formulas locally. Use a 100-page fixture for regression checks. For printed exercises, preview the exact cropped PNG and an editable question before sending. Anchor accepted explanations and formulas to that printed region, independently of handwriting and notebook order.
 
 ### Phase 2 — AI-native note-taking
 - Semantic Ink Engine, selective recognition, full-text search and optional natural circle gestures.

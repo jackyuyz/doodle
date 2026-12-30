@@ -58,7 +58,7 @@ actor InkTileRenderer {
                     images[cell] = nil
                 } else {
                     let rect = InkGrid.rect(cell).insetBy(dx: -InkGrid.bleed, dy: -InkGrid.bleed)
-                    let native = drawing.image(from: rect, scale: 2)
+                    let native = drawing.paperImage(from: rect, scale: 2)
                     #if os(macOS)
                     let image = native.cgImage(forProposedRect: nil, context: nil, hints: nil)
                     #else
@@ -147,9 +147,9 @@ struct TiledInk: View {
                 guard !Task.isCancelled else { return }
                 let rect = CGRect(x: 0, y: 0, width: Page.size.width, height: Page.size.height - Page.textHeight)
                 #if os(macOS)
-                fallback = Image(nsImage: page.drawing.image(from: rect, scale: 2))
+                fallback = Image(nsImage: page.drawing.paperImage(from: rect, scale: 2))
                 #else
-                fallback = Image(uiImage: page.drawing.image(from: rect, scale: 2))
+                fallback = Image(uiImage: page.drawing.paperImage(from: rect, scale: 2))
                 #endif
                 presented?(page.inkVersion)
             }

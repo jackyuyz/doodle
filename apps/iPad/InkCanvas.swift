@@ -23,7 +23,7 @@ struct WritingSurface: View {
     }
 
     var body: some View {
-        let overlay = editor.tool == .pen && (editor.strokeActive ? dense : editor.strokeCount >= Self.threshold)
+        let overlay = (editor.tool == .pen || editor.tool == .pdf) && (editor.strokeActive ? dense : editor.strokeCount >= Self.threshold)
         ZStack {
             if overlay {
                 TiledInk(page: editor.page, preview: editor.initialInk) {
@@ -115,7 +115,7 @@ struct InkCanvas: UIViewRepresentable {
         switch editor.tool {
         case .pen: view.tool = PKInkingTool(.pen, color: .black, width: 3)
         case .erase: view.tool = PKEraserTool(.vector)
-        case .lasso: break // The overlay owns selection in page coordinates.
+        case .lasso, .pdf: break // The overlay owns selection in page coordinates.
         }
     }
 
@@ -222,7 +222,16 @@ struct PadViewport: UIViewControllerRepresentable {
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
             centerPaper()
+            updatePDFViewport()
         }
+
+        private func updatePDFViewport() {
+            guard editor.background != nil, !scroll.bounds.isEmpty else { return }
+            let visible = host.view.convert(scroll.bounds, from: scroll)
+            editor.pdfViewport = visible.offsetBy(dx: 0, dy: -Page.textHeight)
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) { updatePDFViewport() }
 
         func applyZoom(_ zoom: Double) {
             guard !scroll.isZooming, abs(scroll.zoomScale - zoom) > 0.001 else { return }
@@ -243,6 +252,7 @@ struct PadViewport: UIViewControllerRepresentable {
         func scrollViewDidZoom(_ scrollView: UIScrollView) { centerPaper() }
         func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
             editor.zoom = scale
+            updatePDFViewport()
         }
     }
 }
@@ -264,7 +274,7 @@ private extension InkTileRenderer {
         let sheet = CGRect(x: 0, y: 0, width: Page.size.width, height: Page.size.height - Page.textHeight)
         let rect = drawing.bounds.integral.insetBy(dx: -2, dy: -2).intersection(sheet)
         guard !rect.isNull, !rect.isEmpty else { return nil }
-        let image = drawing.image(from: rect, scale: 2)
+        let image = drawing.paperImage(from: rect, scale: 2)
         var background = frame.images
         for cell in frame.images.keys {
             try Task.checkCancellation()
@@ -276,7 +286,7 @@ private extension InkTileRenderer {
             if kept.isEmpty {
                 background[cell] = nil
             } else {
-                guard let bitmap = PKDrawing(strokes: kept).image(from: area, scale: 2).cgImage else { return nil }
+                guard let bitmap = PKDrawing(strokes: kept).paperImage(from: area, scale: 2).cgImage else { return nil }
                 background[cell] = bitmap
             }
         }
@@ -376,7 +386,7 @@ struct SelectionSurface: UIViewRepresentable {
                     return
                 } catch {
                     guard !Task.isCancelled, let self else { return }
-                    fallback = page.drawing.image(from: bounds, scale: 2)
+                    fallback = page.drawing.paperImage(from: bounds, scale: 2)
                     committed = nil
                     lifted = nil
                     displayInk()
@@ -485,6 +495,58 @@ struct SelectionSurface: UIViewRepresentable {
                 translation = nil
                 displayInk()
                 showRegion(region)
+            }
+        }
+    }
+}
+
+/// Keep the native canvas mounted under this transparent input surface. The
+/// scroll view still owns two-finger pan and pinch. A single Pencil contact,
+/// finger, or pointer drag creates the selection in unscaled paper coordinates.
+struct PDFDragInput: UIViewRepresentable {
+    let editor: Editor
+    let background: PDFBackground
+    @Binding var drag: CGRect?
+
+    func makeUIView(context: Context) -> Surface { Surface(self) }
+    func updateUIView(_ view: Surface, context: Context) { view.input = self }
+
+    final class Surface: UIView, UIGestureRecognizerDelegate {
+        var input: PDFDragInput
+        private var origin: CGPoint = .zero
+
+        init(_ input: PDFDragInput) {
+            self.input = input
+            super.init(frame: .zero)
+            isOpaque = false
+            backgroundColor = .clear
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(selectBox))
+            pan.maximumNumberOfTouches = 1
+            pan.delegate = self
+            addGestureRecognizer(pan)
+            let tap = UITapGestureRecognizer(target: self, action: #selector(clear))
+            tap.require(toFail: pan)
+            addGestureRecognizer(tap)
+        }
+        @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            origin = touch.location(in: self)
+            return true
+        }
+
+        @objc private func clear() { input.editor.pdfRegion = nil }
+
+        @objc private func selectBox(_ pan: UIPanGestureRecognizer) {
+            let rect = PDFRegionPicker.crop(from: origin, to: pan.location(in: self))
+            switch pan.state {
+            case .began, .changed:
+                input.drag = rect
+            case .ended:
+                input.drag = nil
+                input.editor.pdfRegion = PDFRegion(background: input.background, rect: rect)
+            default:
+                input.drag = nil
             }
         }
     }

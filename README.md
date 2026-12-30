@@ -19,6 +19,10 @@ Choose the library at the top left, then **Import PDF**. Each source page become
 
 In the shared library, select a notebook and choose **Download for Offline** on each device where you need it. Wait for **Available offline** and **Synced** before disconnecting. Use **Refresh Offline Copy** after edits to other pages on another device. **Stop Auto-Download** keeps downloaded content. See [M7](docs/M7.md) for the file limits, test fixture and current limitations.
 
+Pinch on iPad or use **+** and **−** on either device to zoom. Tap the percentage to return to 100%. Select the page counter or **Page Options → Browse Pages…** to open the thumbnail grid. Pick a page or enter its position in the notebook and choose **Go**.
+
+Use **Page Options → Export PDF…** to save the current page or the entire notebook. The copy includes handwriting, typed text and numbered references to saved AI notes. Full explanations and formulas follow their source page. Download all pages before exporting an entire shared notebook. The original remains editable in Doodle.
+
 **Local database compatibility.** Before opening a legacy journal, Doodle creates a verified copy under `Application Support/Doodle/Backups/Before-P1-5/` inside the app container. Once history is compressed, earlier development builds cannot open the upgraded database. Keep the backup and preserve any newer edits before a downgrade. The sync protocol is unchanged. See [device migration and rollback](docs/M5.md#device-migration-checks).
 
 ## Sync a library over Wi-Fi
@@ -49,11 +53,11 @@ open .build/MacRun/Build/Products/Debug/DoodleMac.app
 
 Keep Xcode tests in their default DerivedData directory or a separate test directory. Replacing the bundle underneath a running process can cause Keychain error `-67034`. Quit with ⌘Q, reopen the signed app from the path above and try **Test Connection** again. A previously saved item may require a macOS access prompt. Check the requesting app and item before authorizing access. Leave the existing key in place during diagnosis.
 
-## Ask about handwriting
+## Ask about handwriting or a PDF
 
 1. In **Page Options (…) → Settings → OpenAI**, optionally name your key and enter it in the masked field. **Remember API key on this device** defaults to on. Choose **Save Key**, or turn remembering off and choose **Use for Session**. **Test Connection** sends a fixed prompt without notebook content. Each request may incur API charges.
-2. Choose **Lasso**. Draw a loop around a formula on iPad or drag around it on Mac. Tap or click for a single stroke. Choose **Ask AI** and inspect the image, question and tutor instructions. If the image includes unwanted strokes, close the preview and reselect.
-3. Choose **Send to OpenAI** to request an explanation. Markdown and formulas render locally. Expand the question row to compare the handwriting. **Edit Question** returns to the prompt. **Done** closes the answer without changing the page.
+2. For handwriting, choose **Lasso** and draw around the strokes. For a printed problem, choose **Select PDF** (dashed rectangle) and drag across the question in either direction. Choose **Ask AI** to review the outgoing image, question and tutor instructions. If the box intersects handwriting, **Include handwriting** is on by default. Turn it off to preview the original PDF alone. Anything already printed or scanned into the PDF remains visible. Typed notes and AI pins stay out of the crop. Close and redraw to change the selection.
+3. Choose **Send to OpenAI** to request an explanation. Markdown and formulas render locally. Expand the question row to compare the original selection. **Edit Question** returns to the prompt. **Done** closes the answer without changing the page.
 4. **Add Key** creates another entry and activates it. Switch accounts under **Active key**. Check the key name in **Ask AI** before sending. **Replace Key** updates the selected entry. **Remove Key** removes it locally. Revoke it separately in OpenAI if needed.
 
 Configure iPad and Mac independently. An existing saved key appears as **Default**. Turning off remembering for a saved key removes its Keychain copy after confirmation. Keep a separate copy if needed. A session key lasts until Doodle quits or the OS ends its process. If it was active, choose another key before sending again. Both devices can edit and sync without a key.
@@ -64,7 +68,7 @@ This is a private development experiment. It sends requests directly from the de
 
 1. In the answer, choose **Attach Explanation** for the full response or **Insert Formula** for a single typeset expression. Use the arrows to choose among multiple formulas. The formula action appears only when supported math was found.
 2. Check the preview and highlighted position. **Back** returns to the answer. **Add to Note** saves the item to the open page. On a shared page, the accepted content syncs to the other device.
-3. Open a card or sparkle pin to read the full note. On either device, edit the **LaTeX** of a formula without surrounding delimiters, check the rendering and choose **Save Changes**. No API key is required to read or edit saved notes. **Page Options → AI Notes** lists the items.
+3. Open a card or sparkle pin to read the full note. A PDF pin stays with the printed region when you move handwriting or reorder pages. On either device, edit the **LaTeX** of a formula without surrounding delimiters, check the rendering and choose **Save Changes**. No API key is required to read or edit saved notes. **Page Options → AI Notes** lists the items.
 4. Use **Undo** to reverse your last ink or AI note change. **Remove from Note** targets a specific card. Both keep the original handwriting. If a peer has changed that same item, reopen it to review the newer content.
 
 ## Tests

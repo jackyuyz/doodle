@@ -18,6 +18,8 @@ extension Page {
         var notes = annotations
         if let proposal { notes[proposal.id] = proposal }
         let groups = Dictionary(grouping: notes.values, by: \.sourceIDs)
+        let regions = Set(notes.values.compactMap(\.pdfRegion).map(\.rect))
+        occupied.append(contentsOf: regions)
         return notes.values.sorted { $0.id.uuidString < $1.id.uuidString }.map { note in
             let anchor = note.anchor(in: self)
             let box = anchor ?? note.originalBounds
@@ -38,7 +40,7 @@ extension Page {
                 return slots.filter { surface.contains($0) }
             }
             func free(_ rect: CGRect) -> Bool { !occupied.contains { $0.intersects(rect) } }
-            let cards = candidates(272, note.kind == .formula ? 112 : 148)
+            let cards = note.pdfRegion == nil ? candidates(272, note.kind == .formula ? 112 : 148) : []
             let pins = candidates(48, 42)
             var frame = cards.first(where: free) ?? pins.first(where: free)
             if frame == nil {
@@ -89,6 +91,13 @@ struct AnnotationLayer: View {
         let items = editor.page.placements()
         ZStack(alignment: .topLeading) {
             ForEach(items) { item in
+                if let region = item.note.pdfRegion {
+                    Path(roundedRect: region.rect, cornerRadius: 4)
+                        .stroke(jade.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        .allowsHitTesting(false)
+                }
+            }
+            ForEach(items) { item in
                 item.leader.stroke(jade.opacity(0.6), style: StrokeStyle(lineWidth: 1.4, dash: [4, 4]))
                     .allowsHitTesting(false)
             }
@@ -131,16 +140,20 @@ struct AnnotationLayer: View {
 private struct PlacementMap: View {
     let page: Page
     let note: Annotation
+    let background: PDFBackground?
+    let folder: URL
+    @State private var paper: CGImage?
     var body: some View {
         let size = CGSize(width: Page.size.width, height: Page.size.height - Page.textHeight)
         let items = page.placements(including: note)
         Canvas { context, viewport in
             context.scaleBy(x: viewport.width / size.width, y: viewport.height / size.height)
             let rect = CGRect(origin: .zero, size: size)
+            if let paper { context.draw(Image(decorative: paper, scale: 1), in: rect) }
             #if os(iOS)
-            let image = Image(uiImage: page.drawing.image(from: rect, scale: 0.5))
+            let image = Image(uiImage: page.drawing.paperImage(from: rect, scale: 0.5))
             #else
-            let image = Image(nsImage: page.drawing.image(from: rect, scale: 0.5))
+            let image = Image(nsImage: page.drawing.paperImage(from: rect, scale: 0.5))
             #endif
             context.draw(image, in: rect)
             for item in items {
@@ -155,6 +168,11 @@ private struct PlacementMap: View {
         .aspectRatio(size.width / size.height, contentMode: .fit)
         .background(.white).overlay(Rectangle().stroke(.secondary.opacity(0.35)))
         .accessibilityLabel("Placement on page")
+        .task(id: background) {
+            guard let background else { return }
+            let assets = folder
+            paper = try? await Task.detached { try background.render(in: assets, scale: 0.5) }.value
+        }
     }
 }
 
@@ -173,9 +191,11 @@ struct InsertionReview: View {
 
     var body: some View {
         let source = choices[index]
-        let note = Annotation(id: id, pageID: snapshot.pageID, source: snapshot.drawing,
+        let note = snapshot.region.map {
+            Annotation(id: id, pageID: snapshot.pageID, region: $0, kind: kind, content: source, model: OpenAI.model)
+        } ?? Annotation(id: id, pageID: snapshot.pageID, source: snapshot.drawing,
                               kind: kind, content: source, model: OpenAI.model)
-        let stale = !snapshot.canAttach(to: editor.page)
+        let stale = !editor.pageVisible || !editor.available || !snapshot.canAttach(to: editor.page, background: editor.background)
         VStack(spacing: 0) {
             HStack {
                 Button("Back", systemImage: "chevron.left", action: back)
@@ -186,7 +206,7 @@ struct InsertionReview: View {
             }.padding(20)
             Divider()
             HStack(spacing: 20) {
-                PlacementMap(page: editor.page, note: note).frame(width: 120, height: 140)
+                PlacementMap(page: editor.page, note: note, background: editor.background, folder: editor.pdfFolder).frame(width: 120, height: 140)
                 VStack(alignment: .leading, spacing: 8) {
                     Label(note.title, systemImage: "sparkles").font(.headline).foregroundStyle(jade)
                     Text("OpenAI · \(note.model)").font(.callout).foregroundStyle(.secondary)
@@ -212,7 +232,7 @@ struct InsertionReview: View {
             }.id(source)
             Divider()
             if stale {
-                Text("The ink changed. Close this answer and select the handwriting again.").foregroundStyle(.orange).padding()
+                Text(snapshot.staleMessage).foregroundStyle(.orange).padding()
             } else if let error {
                 Text(error).foregroundStyle(.red).padding()
             }
@@ -223,7 +243,12 @@ struct InsertionReview: View {
                     committing = true
                     Task {
                         do {
-                            try await editor.apply(.insert(note, reviewed: snapshot.drawing))
+                            if let region = snapshot.region {
+                                try await editor.apply(.insertPDF(note, reviewed: region, ink: snapshot.includesHandwriting ? snapshot.drawing : nil))
+                                editor.tool = .pen
+                            } else {
+                                try await editor.apply(.insert(note, reviewed: snapshot.drawing))
+                            }
                             finish()
                         } catch {
                             self.error = "Couldn’t add this item. Check the selection and try again."
@@ -326,7 +351,7 @@ struct AnnotationDetail: View {
         .alert("Remove this item?", isPresented: $confirmRemoval) {
             Button("Remove", role: .destructive) { commit(.remove(note)) }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("The original handwriting will stay on the page.") }
+        } message: { Text(note.pdfRegion == nil ? "The original handwriting will stay on the page." : "The original PDF will stay on the page.") }
         .disabled(busy).interactiveDismissDisabled(busy)
         .tint(jade)
     }

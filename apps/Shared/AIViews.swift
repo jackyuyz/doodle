@@ -200,12 +200,23 @@ struct AISettings: View {
 }
 
 struct AskAI: View {
-    let snapshot: InkSnapshot
+    private let selection: InkSnapshot
+    @State private var includeInk = true
+    private var snapshot: InkSnapshot { includeInk ? selection : selection.paperOnly }
     let editor: Editor
-    var provider: any InkExplainer = OpenAI()
+    let provider: any InkExplainer
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
-    @State private var question = "Explain this step in my handwriting. Show why it works."
+    @State private var question: String
+
+    init(snapshot: InkSnapshot, editor: Editor, provider: any InkExplainer = OpenAI()) {
+        self.selection = snapshot
+        self.editor = editor
+        self.provider = provider
+        _question = State(initialValue: snapshot.region == nil
+            ? "Explain this step in my handwriting. Show why it works."
+            : "Solve the selected PDF problem step by step. Explain your reasoning and check the answer.")
+    }
     @State private var activity = AIActivity()
     @State private var keys: KeyList?
     @State private var settings = false
@@ -219,7 +230,7 @@ struct AskAI: View {
     }
 
     var body: some View {
-        let stale = !snapshot.canAttach(to: editor.page)
+        let stale = !editor.pageVisible || !editor.available || !snapshot.canAttach(to: editor.page, background: editor.background)
         Group {
             if let review, let answer = activity.message {
                 InsertionReview(editor: editor, snapshot: snapshot, kind: review,
@@ -274,7 +285,7 @@ struct AskAI: View {
                             }
                             .contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("showOriginal")
-                            .accessibilityHint("Show or hide the selected handwriting")
+                            .accessibilityHint("Show or hide the selected image")
                         Button("Edit Question") {
                             showOriginal = false
                             formulas = []
@@ -285,13 +296,13 @@ struct AskAI: View {
                         Image(decorative: snapshot.preview, scale: 1).resizable().scaledToFit()
                             .frame(maxWidth: .infinity, maxHeight: 124).padding(8)
                             .background(.white, in: RoundedRectangle(cornerRadius: 8))
-                            .accessibilityElement().accessibilityLabel("Original handwriting")
+                            .accessibilityElement().accessibilityLabel(snapshot.region == nil ? "Original handwriting" : "Original PDF region")
                     }
                 }
                 .padding(.horizontal, 20).padding(.vertical, 12)
                 .background(aiTint.opacity(0.055))
                 if stale {
-                    Text("The ink changed. Close this answer and select the handwriting again.")
+                    Text(snapshot.staleMessage)
                         .font(.callout).foregroundStyle(.orange).padding(.horizontal, 20)
                 }
                 Divider()
@@ -312,7 +323,7 @@ struct AskAI: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         HStack {
-                            Text("Selected ink").font(.headline)
+                            Text(snapshot.region == nil ? "Selected ink" : "Selected PDF region").font(.headline)
                             Spacer()
                             Text("OpenAI · \(OpenAI.model)").font(.caption).foregroundStyle(.secondary)
                         }
@@ -322,8 +333,13 @@ struct AskAI: View {
                             .padding(8).background(.white, in: RoundedRectangle(cornerRadius: 12))
                             .overlay(RoundedRectangle(cornerRadius: 12).stroke(.gray.opacity(0.22)))
                             .accessibilityElement().accessibilityLabel("Image to send").accessibilityIdentifier("inkPreview")
+                        if selection.includesHandwriting {
+                            Toggle("Include handwriting", isOn: $includeInk)
+                                .toggleStyle(.switch).disabled(activity.busy)
+                                .accessibilityIdentifier("includeInk")
+                        }
                         if stale {
-                            Text("These strokes have changed. This preview shows the earlier selection. Close it and select the ink again before sending.")
+                            Text(snapshot.staleMessage)
                                 .foregroundStyle(.orange)
                         }
                         Text("Question").font(.headline)
@@ -355,7 +371,8 @@ struct AskAI: View {
                         Button("Send to OpenAI") {
                             guard let keys else { return }
                             let text = question
-                            activity.run { try await provider.explain(png: snapshot.png, question: text, using: keys) }
+                            let png = snapshot.png
+                            activity.run { try await provider.explain(png: png, question: text, using: keys) }
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(stale || keys?.active == nil || question.count > 2000 ||

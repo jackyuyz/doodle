@@ -116,3 +116,15 @@ struct OfflineIndex: Codable, Sendable {
         pages.contains(page.id) && (page.background.map { files.contains($0.source.digest) } ?? true)
     }
 }
+
+extension LibraryLocation {
+    func snapshot(_ id: UUID) throws -> Page {
+        let file = url(id)
+        let expected = channel(id)?.room ?? (id == Library.firstPage ? nil : id)
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            // A never-edited PDF sheet has no journal.
+            return Page(id: expected ?? id)
+        }
+        return try PageStore.snapshot(at: file, expected: expected)
+    }
+}

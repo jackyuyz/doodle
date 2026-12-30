@@ -114,3 +114,16 @@
 
 - Updated [AGENTS.md](AGENTS.md) to define when to use a physical iPad, group hardware checks for milestone review and ask the user for help when needed.
 - Checked the guidance against the [README test commands](README.md#tests) and verified local links. No app tests were needed for this documentation-only change.
+
+## 2026-12-29 · Feature · Zoom, navigate and export annotated notebooks
+
+- Added [visible PDF detail tiles](apps/Shared/PDFPaper.swift) for iPad and Mac, a [thumbnail gallery and page jump](apps/Shared/PageGallery.swift), and read-only [page snapshots](packages/DoodleKit/Sources/DoodleKit/PageStore.swift). Regenerated the Xcode project to include the new shared files.
+- Added [current-page and full-notebook PDF export](apps/Shared/PDFExport.swift) with handwriting, typed text and locally rendered AI notes. Updated the [specification](SPEC.md) and [usage guide](README.md).
+- Passed 19 DoodleKit tests, 30 macOS host tests and nine UI tests on the 11-inch iPad Pro simulator in portrait. Verified saved copies with an independent PDF reader. See [M7](docs/M7.md) for results and the remaining physical iPad checks.
+
+## 2026-12-29 · Feature · Ask about a printed PDF region and measure scan memory
+
+- Added a separate [PDF selection tool](apps/Shared/PDFPaper.swift), an exact [crop preview](apps/Shared/InkSnapshot.swift) and a step-by-step question on iPad and Mac. After device feedback, kept the iPad canvas visible and included clipped handwriting by default with a PDF-only switch. Updated the [specification](SPEC.md) and [user guide](README.md).
+- Added [printed-region anchors](packages/DoodleKit/Sources/DoodleKit/Annotation.swift) for explanations and editable formulas, including placement, sync, undo, recovery and export. Passed 20 DoodleKit tests, 31 macOS host tests and eleven iPad simulator UI tests.
+- Added a [synthetic scan generator](tools/phase1/scan_fixture.py) and [memory measurements](apps/Shared/Phase0Bench.swift). Completed the scan trial on macOS, the iPad simulator and a physical M4 iPad Pro. Restored the signed regular build and reconnected the two devices. See [M7](docs/M7.md) for the evidence.
+- Reproduced invisible ink in dark mode and corrected [white-paper rendering](packages/DoodleKit/Sources/DoodleKit/Page.swift). Added preview pixel checks, longer image request timeouts and DNS error handling. Installed the signed fix on the physical iPad. Guided Access blocked remote launch, leaving the on-device preview check open. The live PDF question timed out.

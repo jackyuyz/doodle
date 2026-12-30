@@ -1,3 +1,4 @@
+import PDFKit
 import AppKit
 import Security
 import WebKit
@@ -327,6 +328,7 @@ private actor Calls {
             #expect(!leaked)
         }
         let auth = request.value(forHTTPHeaderField: "Authorization")
+        #expect(request.timeoutInterval == (content.count == 1 ? 45 : 90))
         if content.count == 1 {
             let valid = auth == "Bearer " + first
             #expect(valid)
@@ -367,7 +369,8 @@ private actor Calls {
         let disclosed = error.localizedDescription.contains(replacement)
         #expect(!disclosed)
     }
-    for (code, expected) in [(URLError.Code.timedOut, AIError.timeout), (.notConnectedToInternet, .offline)] {
+    for (code, expected) in [(URLError.Code.timedOut, AIError.timeout), (.notConnectedToInternet, .offline),
+                             (.cannotFindHost, .dns), (.dnsLookupFailed, .dns)] {
         let offline = OpenAI(vault: vault) { _ in
             await calls.record()
             throw URLError(code)
@@ -377,7 +380,8 @@ private actor Calls {
     let removed = try await vault.change(.remove, from: replaced)
     #expect(removed.entries.isEmpty)
     await #expect(throws: AIError.missingKey) { try await client.explain(png: png, question: question, using: removed) }
-    #expect(await calls.count == 4)
+    // One connection check, one successful explanation and four transport failures.
+    #expect(await calls.count == 6)
     let restored = await store.load()
     #expect(restored.text == localText && restored.revision == page.revision)
     let pending = try await store.pending()
@@ -1017,6 +1021,7 @@ import CryptoKit
     b.togglePause()
     await b.navigate(to: a.pages[1].id)
     #expect(b.paused && !b.available)
+    #expect(throws: PDFExportError.self) { try PDFSelection(editor: b, whole: true) }
     b.setText("No writing on an uncached page")
     #expect(b.page.text.isEmpty)
     await b.navigate(to: Library.firstPage)
@@ -1056,4 +1061,166 @@ import CryptoKit
     #expect(reopened.background?.number == 100)
     await reopened.navigate(to: first)
     #expect(reopened.available && reopened.page.text.isEmpty && reopened.background?.number == 1)
+
+    // A printed exercise can receive an offline note before either side has
+    // written a stroke. Sync it to a second editor and revise the same pin.
+    let sheet = try #require(reopened.background)
+    let region = try #require(PDFRegion(background: sheet, rect: CGRect(x: 50, y: 808, width: 120, height: 60)))
+    let note = Annotation(pageID: reopened.page.id, region: region, kind: .formula, content: "x=2", model: "fixture")
+    try await reopened.apply(.insertPDF(note, reviewed: region))
+    await a.navigate(to: first)
+    reopened.togglePause()
+    try await waitFor { a.page.annotations[note.id] == note && a.syncStatus == "Synced" }
+    try await a.apply(.revise(note, latex: "x=1+1"))
+    try await a.editLibrary(.move(first, by: 1))
+    try await waitFor {
+        reopened.currentIndex == 1 && reopened.page.annotations[note.id]?.content == "x=1+1"
+    }
+    #expect(reopened.page.annotations[note.id]?.anchor(in: reopened.page) == region.rect)
+    #expect(reopened.background == sheet && reopened.page.drawing.strokes.isEmpty)
+    await a.replay(undo: true)
+    try await waitFor { reopened.page.annotations[note.id] == note }
+}
+
+extension HostTests {
+    @MainActor func testAnnotatedPDFExport() async throws {
+        let route = LibraryLocation(root: URL.temporaryDirectory.appending(path: UUID().uuidString), pairing: nil)
+        let editor = Editor()
+        await editor.openLibrary(route)
+        let source = route.root.appending(path: "Practice.pdf")
+        var rect = CGRect(x: 0, y: 0, width: 480, height: 560)
+        let pdf = try XCTUnwrap(CGContext(source as CFURL, mediaBox: &rect, nil))
+        for number in 1...100 {
+            pdf.beginPDFPage(nil)
+            PageArtwork.text("Practice \(number)", in: CGRect(x: 248, y: 480, width: 212, height: 48), context: pdf)
+            pdf.setFillColor(red: 0, green: 0.5, blue: 0.45, alpha: 1)
+            pdf.fill(CGRect(x: 24, y: 464, width: 432, height: 3))
+            pdf.endPDFPage()
+        }
+        pdf.closePDF()
+        let original = try Data(contentsOf: source)
+        let id = try await editor.importPDF(source)
+        await editor.navigate(to: id)
+        let last = try XCTUnwrap(editor.pages.last?.id)
+        editor.setText("My notes · 手写笔记")
+        editor.changeInk(SampleInk.parabola())
+        for _ in 0..<200 where !editor.canNavigate { try await Task.sleep(for: .milliseconds(10)) }
+        let drawing = editor.page.drawing
+        let math = Annotation(pageID: id, source: drawing, kind: .formula, content: #"y=\frac{x^2}{2}"#, model: "fixture")
+        try await editor.apply(.insert(math, reviewed: drawing))
+        let explanation = Annotation(pageID: id, source: drawing, kind: .explanation,
+            content: "**Example**\n\nConsider $x^2$." + String(repeating: "\n\nFollow the steps below.", count: 25) + "\n\nFinal answer.", model: "fixture")
+        try await editor.apply(.insert(explanation, reviewed: drawing))
+        try await editor.editLibrary(.move(last, by: -1))
+        try await editor.editLibrary(.trash(editor.pages[1].id, true))
+        await editor.navigate(to: last)
+        let single = try await PDFSelection(editor: editor, whole: false).pdf()
+        let singleDoc = try XCTUnwrap(PDFKit.PDFDocument(data: single))
+        XCTAssertEqual(singleDoc.pageCount, 1)
+        XCTAssertTrue(singleDoc.string?.contains("Practice 100") == true)
+        editor.setText(String(repeating: "Notes on the last exercise.\n", count: 45) + "End of notes.")
+        for _ in 0..<200 where !editor.canNavigate { try await Task.sleep(for: .milliseconds(10)) }
+        let overflow = try await PDFSelection(editor: editor, whole: false).pdf()
+        let continued = try XCTUnwrap(PDFKit.PDFDocument(data: overflow))
+        XCTAssertGreaterThan(continued.pageCount, 1)
+        XCTAssertTrue(continued.string?.contains("End of notes.") == true)
+        editor.setText("")
+        for _ in 0..<200 where !editor.canNavigate { try await Task.sleep(for: .milliseconds(10)) }
+        let data = try await PDFSelection(editor: editor, whole: true).pdf()
+        let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "com.adobe.pdf")
+        attachment.name = "Annotated workbook"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let document = try XCTUnwrap(PDFKit.PDFDocument(data: data))
+        let text = document.string ?? ""
+        XCTAssertGreaterThan(document.pageCount, 100)
+        XCTAssertTrue(text.contains("My notes"))
+        XCTAssertTrue(text.contains("AI formula"))
+        XCTAssertTrue(text.contains("Final answer."))
+        XCTAssertTrue(document.page(at: document.pageCount - 2)?.string?.contains("Practice 100") == true)
+        XCTAssertTrue(document.page(at: document.pageCount - 1)?.string?.contains("Practice 99") == true)
+        XCTAssertTrue(document.page(at: document.pageCount - 3)?.string?.contains("Practice 98") == true)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: route.url(editor.pages[20].id).path))
+    }
+}
+
+@Test func pdfDetailBounds() {
+    let viewport = CGRect(x: 397, y: 483, width: 150, height: 120)
+    #expect(PDFDetail.visible(in: viewport, scale: 2).isEmpty)
+    let tiles = PDFDetail.visible(in: viewport, scale: 5.1)
+    #expect(tiles.count == 1)
+    #expect(tiles.first?.rect.contains(viewport) == true)
+    #expect(tiles.first?.scale == 6)
+}
+
+@Test @MainActor func pdfQuestionUsesOnlyReviewedPixels() async throws {
+    let route = LibraryLocation(root: URL.temporaryDirectory.appending(path: UUID().uuidString), pairing: nil)
+    let editor = Editor()
+    await editor.openLibrary(route)
+    let file = route.root.appending(path: "Private Workbook.pdf")
+    var box = PDFBackground.surface
+    let context = try #require(CGContext(file as CFURL, mediaBox: &box, nil))
+    context.beginPDFPage(nil)
+    context.setFillColor(gray: 0, alpha: 1)
+    context.fill(CGRect(x: 105, y: 730, width: 100, height: 40))
+    context.fill(CGRect(x: 87, y: 730, width: 13, height: 40))
+    context.endPDFPage()
+    context.beginPDFPage(nil)
+    context.endPDFPage()
+    context.closePDF()
+    await editor.navigate(to: try await editor.importPDF(file))
+    let pdf = try #require(editor.background)
+    let rect = PDFRegionPicker.crop(from: CGPoint(x: 280.7, y: 201.4), to: CGPoint(x: 99.1, y: 99.1))
+    #expect(rect == CGRect(x: 100, y: 100, width: 180, height: 101))
+    let region = try #require(PDFRegion(background: pdf, rect: rect))
+    let clean = try InkSnapshot(page: editor.page, background: pdf, folder: route.assets, region: region)
+    editor.setText("private draft")
+    editor.changeInk(SampleInk.parabola())
+    for _ in 0..<200 where !editor.canNavigate { try await Task.sleep(for: .milliseconds(10)) }
+    let snap = try InkSnapshot(page: editor.page, background: pdf, folder: route.assets, region: region)
+    #expect(snap.includesHandwriting && snap.png != clean.png)
+    #expect(snap.paperOnly.png == clean.png && snap.paperOnly.drawing.strokes.isEmpty)
+    #expect(snap.drawing.strokes.count < editor.page.drawing.strokes.count)
+    var changed = editor.page
+    changed.drawing = PKDrawing()
+    #expect(!snap.canAttach(to: changed, background: pdf))
+    #expect(snap.paperOnly.canAttach(to: changed, background: pdf))
+    let all = SampleInk.parabola()
+    let outside = all.strokes.filter { !$0.renderBounds.intersects(rect) }
+    changed.drawing = editor.page.drawing.appending(PKDrawing(strokes: outside))
+    #expect(snap.canAttach(to: changed, background: pdf))
+    let extra = try InkSnapshot(page: changed, background: pdf, folder: route.assets, region: region)
+    #expect(extra.png == snap.png)
+    #expect(snap.preview.width == 720 && snap.preview.height == 404)
+    #expect(snap.canAttach(to: editor.page, background: pdf))
+    let gray = try #require(CGContext(data: nil, width: 180, height: 101, bitsPerComponent: 8, bytesPerRow: 180,
+                                     space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+    gray.draw(snap.preview, in: CGRect(x: 0, y: 0, width: 180, height: 101))
+    let pixel = try #require(gray.data?.assumingMemoryBound(to: UInt8.self))
+    #expect(pixel[40 * 180] > 240 && pixel[40 * 180 + 10] < 20 && pixel[40 * 180 + 112] > 240)
+
+    let vault = DeviceKey(account: UUID().uuidString)
+    let keys = try await vault.change(.add(name: "Fixture", secret: UUID().uuidString, remember: false), from: vault.list())
+    let client = OpenAI(vault: vault) { request in
+        let data = try #require(request.httpBody)
+        let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let messages = try #require(body["input"] as? [[String: Any]])
+        let content = try #require(messages.first?["content"] as? [[String: String]])
+        #expect(messages.count == 1 && content.count == 2)
+        #expect(content.last?["image_url"] == "data:image/png;base64," + snap.png.base64EncodedString())
+        #expect(body["store"] as? Bool == false)
+        for token in ["private draft", "Private Workbook", pdf.source.digest, snap.pageID.uuidString] {
+            #expect(data.range(of: Data(token.utf8)) == nil)
+        }
+        return (try simulatedResponse(#"{"explanation":"Slope equals two."}"#), 200)
+    }
+    let answer = try await client.explain(png: snap.png, question: "Solve.", using: keys)
+    let note = Annotation(pageID: snap.pageID, region: region, kind: .explanation, content: answer, model: "fixture")
+    try await editor.apply(.insertPDF(note, reviewed: region, ink: snap.drawing))
+    let exported = try await PDFSelection(editor: editor, whole: false).pdf()
+    #expect(PDFKit.PDFDocument(data: exported)?.string?.contains(answer) == true)
+    await editor.navigate(to: editor.pages[1].id)
+    #expect(!snap.canAttach(to: editor.page, background: editor.background))
+    await #expect(throws: PageError.staleEdit) { try await editor.apply(.insertPDF(note, reviewed: region, ink: snap.drawing)) }
 }

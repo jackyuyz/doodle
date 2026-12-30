@@ -8,12 +8,15 @@ public struct PDFBackground: Hashable, Sendable {
     public let source: PDFSource
     public let number: Int
 
-    public func render(in folder: URL, scale: CGFloat = 2) throws -> CGImage {
-        let url = source.url(in: folder)
-        guard let doc = CGPDFDocument(url as CFURL), let pdf = doc.page(at: number),
-              doc.numberOfPages == source.pageCount, (1...3).contains(scale) else { throw PDFSource.Problem.invalid }
-        let width = Int(Page.size.width * scale)
-        let height = Int((Page.size.height - Page.textHeight) * scale)
+    public static let surface = CGRect(x: 0, y: 0, width: Page.size.width, height: Page.size.height - Page.textHeight)
+
+    /// Region uses top-left writing coordinates. Only tiles can exceed 3x.
+    public func render(in folder: URL, scale: CGFloat = 2, region: CGRect = surface) throws -> CGImage {
+        guard (0.125...6).contains(scale), !region.isEmpty, Self.surface.contains(region),
+              region.width * region.height * scale * scale <= Self.surface.width * Self.surface.height * 9
+        else { throw PDFSource.Problem.invalid }
+        let width = Int(ceil(region.width * scale))
+        let height = Int(ceil(region.height * scale))
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
@@ -22,6 +25,20 @@ public struct PDFBackground: Hashable, Sendable {
         let rect = CGRect(x: 0, y: 0, width: width, height: height)
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(rect)
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: -region.minX, y: region.maxY - Self.surface.height)
+        try draw(in: folder, context: context)
+        guard let image = context.makeImage() else { throw PDFSource.Problem.render }
+        return image
+    }
+
+    /// Draw directly into a bottom-left PDF context, preserving vector paths.
+    public func draw(in folder: URL, context: CGContext) throws {
+        guard let doc = CGPDFDocument(source.url(in: folder) as CFURL), let pdf = doc.page(at: number),
+              doc.numberOfPages == source.pageCount else { throw PDFSource.Problem.invalid }
+        let rect = Self.surface
+        context.saveGState()
+        defer { context.restoreGState() }
         // Core Graphics can leave a small source at its native size in a
         // larger destination. Map the rotated crop to points first, then
         // apply our own fit so raster resolution never changes ink alignment.
@@ -37,8 +54,6 @@ public struct PDFBackground: Hashable, Sendable {
         context.concatenate(pdf.getDrawingTransform(.cropBox, rect: bounds, rotate: 0, preserveAspectRatio: true))
         context.clip(to: crop)
         context.drawPDFPage(pdf)
-        guard let image = context.makeImage() else { throw PDFSource.Problem.render }
-        return image
     }
 }
 

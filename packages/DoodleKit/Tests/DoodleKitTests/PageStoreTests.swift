@@ -78,10 +78,14 @@ private func database() -> URL {
     #expect(packed == 40)
     p.text += " tail"
     p.revision = try await store.commit(p)
+    // Thumbnails and PDF export use the read-only path while the writer is live.
+    #expect(try PageStore.snapshot(at: url, expected: p.id).text == p.text)
+    #expect(throws: PageError.self) { try PageStore.snapshot(at: url, expected: UUID()) }
     let reopened = try PageStore(url: url)
     #expect(reopened.recoveredRevision == 40)
     #expect(await reopened.load().text == p.text)
     try await db.write { try $0.execute(sql: "UPDATE recovery SET document = x'00'") }
+    #expect(try PageStore.snapshot(at: url, expected: p.id).text == p.text)
     let fallback = try PageStore(url: url)
     #expect(fallback.recoveredRevision == nil)
     #expect(await fallback.load().text == p.text)

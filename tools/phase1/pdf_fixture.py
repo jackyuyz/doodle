@@ -6,7 +6,7 @@ from reportlab.lib.colors import HexColor
 
 
 def workbook(path, pages):
-    pdf = Canvas(str(path), pagesize=(540, 720), invariant=True, pageCompression=1)
+    pdf = Canvas(str(path) if isinstance(path, Path) else path, pagesize=(540, 720), invariant=True, pageCompression=1)
     pdf.setTitle("Doodle · Linear functions")
     dark, jade, light = map(HexColor, ("#162f33", "#0a6e5c", "#d6e6e4"))
     pdf.beginForm("worksheet", 0, 0, 540, 720)

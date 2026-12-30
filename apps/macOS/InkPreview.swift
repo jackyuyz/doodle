@@ -17,7 +17,7 @@ struct InkPreview: View {
             .onChange(of: image) { _, _ in FrameProbe.shared.ready("ink", count: drawing.strokes.count) }
             #endif
             .task(id: drawing) {
-                image = drawing.strokes.isEmpty ? nil : drawing.image(from: rect, scale: 2)
+                image = drawing.strokes.isEmpty ? nil : drawing.paperImage(from: rect, scale: 2)
             }
     }
 }

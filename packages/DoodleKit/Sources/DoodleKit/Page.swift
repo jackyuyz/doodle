@@ -1,5 +1,10 @@
 import Foundation
 import PencilKit
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 /// One fixed page with one typed block at the top and an ink surface below it.
 public struct Page: Sendable {
@@ -89,4 +94,27 @@ extension Page {
         }
         return PKDrawing(strokes: moved)
     }
+}
+
+extension PKDrawing {
+    /// PencilKit adapts black ink to the current appearance. A background
+    /// render has no window traits, but Doodle paper and PDF crops are white.
+    #if os(iOS)
+    public func paperImage(from rect: CGRect, scale: CGFloat) -> UIImage {
+        var result: UIImage!
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            result = image(from: rect, scale: scale)
+        }
+        return result
+    }
+    #elseif os(macOS)
+    public func paperImage(from rect: CGRect, scale: CGFloat) -> NSImage {
+        guard let light = NSAppearance(named: .aqua) else { return image(from: rect, scale: scale) }
+        var result: NSImage!
+        light.performAsCurrentDrawingAppearance {
+            result = image(from: rect, scale: scale)
+        }
+        return result
+    }
+    #endif
 }
